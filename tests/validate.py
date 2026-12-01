@@ -14,6 +14,10 @@ def main():
  for _ in range(100):
   bits=rng.integers(0,2,128,dtype=np.uint8);c=bch.encode(bits);c[rng.choice(255,18,replace=False)]^=1;assert np.array_equal(bits,fast(c.astype(float)-.5))
  print('BCH: 100/100 eighteen-error recoveries',flush=True)
+ # Candidate generation is independent of original bits; only this test uses them as ground truth.
+ bits=rng.integers(0,2,128,dtype=np.uint8);c=bch.encode(bits);idx=rng.choice(255,20,replace=False);c[idx]^=1;scores=2*c.astype(float)-1;scores[idx[:3]]*=.01
+ assert any(np.array_equal(bits,d) for d in decoded_candidates(scores,'bch'))
+ print('Reliability list: 20-error low-confidence synthetic test PASS',flush=True)
  z,m,base,ch=embed_image(im,w,key,'validation',Config(ALPHA[n]));assert ch['iwt_exact'] and ch['arnold_exact'] and ch['ideal_w_rel']<1e-8
  for name in ['schur_rel','svd_rel','second_svd_rel','rebuild_spectrum_rel']:assert ch[name]<1e-10
  # Physical extraction, never given original tag or attack identity.

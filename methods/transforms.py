@@ -35,7 +35,8 @@ def embed(im,w,alpha,p,check=False,arnold=True):
   ideal=(((Uw*sw)@Vw-S)[:n,:n])/alpha;ideal=arn(ideal,True) if arnold else ideal;log=dict(iwt_exact=np.array_equal(iw(bands),y),color_roundtrip_psnr=psnr(im,rgb(y,c)),schur_rel=rel(bands[0],Q@D@Q.T),schur_orth=rel(np.eye(len(Q)),Q.T@Q),svd_rel=rel(D,(U*s)@V),partition_rel=rel(S,np.block([[S[:n,:n],S[:n,n:]],[S[n:,:n],S[n:,n:]]])),arnold_exact=np.array_equal(arn(wa,True) if arnold else wa,w),second_svd_rel=rel(B,(Uw*sw)@Vw),rebuild_spectrum_rel=rel(sw,la.svdvals(Lp)),ideal_w_rel=rel(w,ideal),ll_round_rmse=np.sqrt(np.mean((Lr-Lp)**2)),direct_schur_spectrum_rel=rel(s,la.svdvals(bands[0])))
  return out,k,log
 def extract(im,k,schur=True,arnold=True):
- U,V,S,alpha,n=k;D=wave(color(im)[0])[0].astype(float);D=la.schur(D,output='real')[0] if schur else D;s=la.svdvals(D);w=((U[:n,:]*s)@V[:,:n]-S)/alpha;return arn(w,True) if arnold else w
+ U,V,S,alpha,n=k;D=wave(color(im)[0])[0].astype(float);s=la.svdvals(D) # orthogonal Schur similarity preserves singular values
+ w=((U[:n,:]*s)@V[:,:n]-S)/alpha;return arn(w,True) if arnold else w
 def tag(k,mode,L,ids,rec):
  U,V,S,alpha,n=k;pack=lambda a:np.ascontiguousarray(a,dtype='<f8').tobytes()
  if mode!='givens':return np.unpackbits(np.array([hashlib.sha1(pack(U)).digest()[0]^hashlib.sha1(pack(V.T)).digest()[0]^MASK],dtype=np.uint8))

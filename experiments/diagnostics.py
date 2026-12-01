@@ -5,7 +5,7 @@ import time
 import numpy as np
 from PIL import Image
 from methods.proposed import (Config, embed_image, save_meta, expected, enc, dec, score_grid,
-                              extract, rot, geometry, bch, fast)
+                              extract, rot, geometry, bch, fast, decoded_candidates)
 from framework.benchmark import BENCH_KEY, signature_metrics
 from framework.metrics import metrics, quality
 from framework.attacks import distort, case_seed
@@ -21,9 +21,13 @@ def coding(out, smoke):
     rng=np.random.default_rng(2024);rows=[]
     for count in (0,1,5,10,15,18,19,22,25,30):
         for trial in range(5 if smoke else 100):
-            b=rng.integers(0,2,128,dtype=np.uint8);c=bch.encode(b);q=c.copy();q[rng.choice(255,count,replace=False)]^=1
-            t=time.perf_counter();d=fast(q.astype(float)-.5)
-            rows.append(dict(error_count=count,trial=trial,raw_ber=count/255,decode_failure=int(d is None),exact=int(d is not None and np.array_equal(b,d)),decoded_ber=None if d is None else np.mean(b!=d),decode_ms=1000*(time.perf_counter()-t)))
+            b=rng.integers(0,2,128,dtype=np.uint8);c=bch.encode(b);q=c.copy();flipped=rng.choice(255,count,replace=False);q[flipped]^=1
+            # Simulated calibrated confidence channel, not a measured physical BER.
+            magnitude=rng.uniform(.2,1.,255);magnitude[flipped]=rng.uniform(.02,.6,count)
+            scores=(2*q.astype(float)-1)*magnitude
+            for label,reliable in (('hard',False),('chase3',True)):
+                t=time.perf_counter();candidates=list(decoded_candidates(scores,'bch',reliable));exact=any(np.array_equal(b,d) for d in candidates);d=candidates[0] if candidates else None
+                rows.append(dict(method=label,error_count=count,trial=trial,raw_ber=count/255,decode_failure=int(not candidates),exact=int(exact),candidate_count=len(candidates),decoded_ber=None if d is None else np.mean(b!=d),decode_ms=1000*(time.perf_counter()-t)))
     atomic_csv(out/'results.csv',rows)
 
 

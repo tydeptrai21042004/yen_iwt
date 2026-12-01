@@ -25,7 +25,7 @@ def worker(task):
 
 def benchmark(eid,hosts,wms,sizes,conf,folder,attacks,workers):
     from framework.benchmark import MAIN,ABLATIONS,summarize
-    methods=MAIN if eid=='E01' else ('proposed',*ABLATIONS)
+    methods=MAIN if eid=='E01' else ABLATIONS
     (folder/'cases').mkdir(exist_ok=True);tasks=[]
     for h,im in hosts.items():
         for wn,wm in wms.items():
@@ -39,6 +39,17 @@ def benchmark(eid,hosts,wms,sizes,conf,folder,attacks,workers):
         with ProcessPoolExecutor(max_workers=workers) as pool:
             for count in pool.map(worker,tasks):print(eid,'rows:',count,flush=True)
     summarize(folder)
+    if eid=='E02':
+        import pandas as pd
+        source=folder.parent/'E01_main'/'all_results.csv'
+        if not source.exists():raise RuntimeError('E01 must finish before E02')
+        proposal=pd.read_csv(source).query("method == 'proposed'").copy();proposal['group']='ablation'
+        for f in sorted((folder/'cases').glob('*.csv')):
+            d=pd.read_csv(f);key=d.iloc[0];q=proposal[(proposal.host==key.host)&(proposal.watermark==key.watermark)&(proposal.n==key.n)];d=d[d.method!='proposed'];atomic_csv(f,pd.concat([d,q],ignore_index=True))
+        summarize(folder)
+    import pandas as pd
+    d=pd.read_csv(folder/'all_results.csv');expected=len(hosts)*len(wms)*len(sizes)*len(attacks)*(len(methods)+(eid=='E02'))
+    if len(d)!=expected or d.duplicated(['host','watermark','n','attack','method']).any():raise RuntimeError(f'{eid}: coverage mismatch: {len(d)} / {expected}')
     from framework.storage import collect
     collect(folder/'failures',folder/'failed_cases.csv')
     if not (folder/'all_results.csv').exists():raise RuntimeError('No successful benchmark cases; inspect failures')
@@ -65,6 +76,7 @@ def run(args):
     from framework.attacks import TRAIN,TEST,ATTACKS
     from framework.benchmark import params_default,calibrate
     from framework.reporting import report
+    from framework.revision import calibrate_proposal, export_publication
     from experiments import original,diagnostics
     import numpy as np
     import pandas as pd
@@ -79,14 +91,15 @@ def run(args):
         if args.plot_only:
             for f in sorted(out.glob('E*_*')):
                 if f.is_dir():report(f)
+        export_publication(out,plots=not args.no_plots)
         return
     hosts,wms=load(data);train={h:hosts[h] for h in sorted(TRAIN)};test={h:hosts[h] for h in sorted(TEST)}
     if smoke:train=dict(list(train.items())[:1]);test={h:test[h] for h in ('airplane','athens')};wms=dict(list(wms.items())[:1])
     attacks=['clean','jpeg70','jp2_7','rotation5','gn_0.05'] if smoke else ATTACKS
     names={e:out/f'{e}_{EXPERIMENTS[e]}' for e in EXPERIMENTS}
-    plan=dict(profile=args.profile,sizes=sizes,calibration=config['calibrate'],train=list(train),test=list(test),watermarks=list(wms),attacks=attacks,seed_policy='sha256_case_seed_1234',dataset_sha256=fingerprint(data),algorithm_version='refactor-1',default_parameters={str(n):params_default(n) for n in sizes})
+    plan=dict(profile=args.profile,sizes=sizes,calibration=config['calibrate'],train=list(train),test=list(test),watermarks=list(wms),attacks=attacks,seed_policy='sha256_case_seed_1234',dataset_sha256=fingerprint(data),algorithm_version=digest([(str(p.relative_to(ROOT)),p.read_text()) for folder in ('methods','framework','experiments') for p in sorted((ROOT/folder).glob('*.py'))]+[('main.py',(ROOT/'main.py').read_text())]),default_parameters={str(n):params_default(n) for n in sizes})
     if args.dry_run:
-        print(json.dumps(dict(plan,experiments=ids,main_rows=len(test)*len(wms)*len(sizes)*len(attacks)*5 if 'E01' in ids else 0,ablation_rows=len(test)*len(wms)*len(sizes)*len(attacks)*12 if 'E02' in ids else 0),indent=2));return
+        print(json.dumps(dict(plan,experiments=ids,main_rows=len(test)*len(wms)*len(sizes)*len(attacks)*5 if 'E01' in ids else 0,ablation_rows=len(test)*len(wms)*len(sizes)*len(attacks)*16 if 'E02' in ids else 0),indent=2));return
     out.mkdir(parents=True,exist_ok=True);manifest=out/'protocol.json'
     if manifest.exists() and json.loads(manifest.read_text())!=plan:raise ValueError('Protocol changed; use a new --out directory')
     atomic_json(manifest,plan)
@@ -102,7 +115,7 @@ def run(args):
         p=cal/f'locked_{n}.json'
         if need_calibration:
             if not p.exists():
-                sub=cal/str(n);sub.mkdir(exist_ok=True);atomic_json(p,calibrate(train,wms,[n],sub))
+                sub=cal/str(n);sub.mkdir(exist_ok=True);locked=calibrate(train,wms,[n],sub);locked[str(n)]['proposed']=calibrate_proposal(train,wms,[n],sub)[str(n)];atomic_json(p,locked)
             conf.update(json.loads(p.read_text()))
         else:conf[str(n)]=params_default(n)
     atomic_json(out/'locked_config.json',conf)
@@ -143,7 +156,7 @@ def run(args):
             d=pd.read_csv(names['E07']/'security_trials.csv');atomic_csv(folder/'results.csv',d[d.scenario=='wrong_key']);d=pd.read_csv(names['E07']/'security_summary.csv');atomic_csv(folder/'security_summary.csv',d[d.scenario=='wrong_key'])
         else:diagnostics.run(eid,test,wms,sizes,conf,folder,smoke)
         original.evaluate=initial_eval
-        if not args.no_plots:report(folder)
+        # Publication plots are generated once at export, avoiding duplicates.
         failures=0
         for file in folder.glob('*.csv'):
             if file.stem.endswith('_summary_auto'):continue
@@ -151,12 +164,15 @@ def run(args):
                 df=pd.read_csv(file)
                 if 'error' in df:failures+=int(df['error'].notna().sum())
             except pd.errors.EmptyDataError:pass
+        if eid in ('E01','E02'):
+            df=pd.read_csv(folder/'all_results.csv');failures=int((df.status!='ok').sum())
         atomic_json(done,dict(config_sha256=stage_conf,elapsed_seconds=time.perf_counter()-t,error_rows=failures,status='completed_with_failures' if failures else 'completed'))
         print('DONE',eid,flush=True)
     status=[]
     for eid,f in names.items():
         p=f/'completed.json';status.append(dict(experiment=eid,name=EXPERIMENTS[eid],**(json.loads(p.read_text()) if p.exists() else dict(status='not_run'))))
     atomic_csv(out/'execution_summary.csv',status)
+    export_publication(out,plots=not args.no_plots)
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--profile',choices=['smoke','pilot','full','extended'],default='smoke');p.add_argument('--experiment',help='Comma-separated experiment IDs');p.add_argument('--workers',type=int);p.add_argument('--sizes');p.add_argument('--data',default=str(ROOT/'data'));p.add_argument('--out');p.add_argument('--list',action='store_true');p.add_argument('--validate',action='store_true');p.add_argument('--resume',action='store_true',help='Resume is automatic for matching protocols');p.add_argument('--dry-run',action='store_true');p.add_argument('--plot-only',action='store_true');p.add_argument('--export-only',action='store_true');p.add_argument('--no-plots',action='store_true');p.add_argument('--no-zip',action='store_true');a=p.parse_args()
@@ -168,5 +184,5 @@ def main():
         subprocess.run([sys.executable,'-m','tests.validate','--data',a.data],cwd=ROOT,check=True);return
     run(a)
     if not (a.dry_run or a.plot_only or a.no_zip):
-        out=Path(a.out or ROOT/'results'/a.profile).resolve();print('Results:',shutil.make_archive(str(out)+'_results','zip',out))
+        out=Path(a.out or ROOT/'results'/a.profile).resolve();print('Results:',shutil.make_archive(str(out)+'_results','zip',out/'publication'))
 if __name__=='__main__':main()

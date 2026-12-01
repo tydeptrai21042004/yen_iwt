@@ -10,7 +10,7 @@ from framework.dataset import load
 from framework.metrics import quality, metrics
 PAPERS=('liu_tan_2002','ganic_eskicioglu_2005','luo_2021','moulick_2016')
 MAIN=('proposed',*PAPERS)
-ABLATIONS=('docx_unsigned','docx_luo_corrected','no_cost_filter','fixed_margin','no_sync','no_ecc','direct_update','no_schur','no_arnold','no_gap_filter','no_radius_filter')
+ABLATIONS=('docx_unsigned','docx_luo_corrected','no_cost_filter','fixed_margin','no_sync','no_ecc','direct_update','no_schur','no_arnold','no_gap_filter','no_radius_filter','legacy_carriers','legacy_margin','hard_bch','original_version')
 BENCH_KEY=hashlib.sha256(b'public reproducibility key; not a deployment secret').digest()
 CAL_ATTACKS=('jpeg70','jpeg50','gn_0.005','median5','scale0.5','rotation5','hist_eq')
 def params_default(n):
@@ -38,20 +38,27 @@ def calibrate(hosts,wms,sizes,outdir):
    eligible=[x for x in scores if x[1]['psnr_floor_met']];best=max(eligible,key=lambda x:(x[1]['nc'],x[1]['psnr'])) if eligible else max(scores,key=lambda x:x[1]['psnr'])
    frozen[str(n)][m]=best[0];print('CALIBRATED',m,n,best,flush=True)
  return frozen
-def signature_metrics(im,k,rec,ids,code,cap,tau,angles):
+def signature_metrics(im,k,rec,ids,code,cap,tau,angles,reliable=True):
  want=expected(k,rec,ids,code,cap,tau,BENCH_KEY);true_bits=np.unpackbits(np.frombuffer(want,dtype=np.uint8));coded=enc(true_bits,code)
- ss=score_grid(im,ids,angles=angles);decodes=[dec(z,code) for z in ss]
- ok=[i for i,b in enumerate(decodes) if b is not None and hmac.compare_digest(np.packbits(b).tobytes(),want)];zero=angles.index(0.)
- chosen=min(ok,key=lambda i:(abs(angles[i]),angles[i])) if ok else zero;decoded=decodes[chosen]
- return dict(asr=int(bool(ok)),raw_ber=float(np.mean((ss[zero]>0)!=coded)),aligned_raw_ber=float(np.mean((ss[chosen]>0)!=coded)) if ok else None,signature_ber=float(np.mean(decoded!=true_bits)) if decoded is not None else None,decode_failure=int(decoded is None),angle=angles[chosen] if ok else None,n_hypotheses=len(angles),tag_bits=128,carrier_bits=len(coded))
-def case(task):
+ ss=score_grid(im,ids,angles=angles);decodes=[];ok=[];n_decoded=0
+ for i,z in enumerate(ss):
+  first=None;matched=None
+  for bits in decoded_candidates(z,code,reliable):
+   if first is None:first=bits
+   if hmac.compare_digest(np.packbits(bits).tobytes(),want):matched=bits;break
+  if first is not None:n_decoded+=1
+  if matched is not None:ok.append(i)
+  decodes.append(matched if matched is not None else first)
+ zero=angles.index(0.);chosen=min(ok,key=lambda i:(abs(angles[i]),angles[i])) if ok else zero;decoded=decodes[chosen]
+ return dict(asr=int(bool(ok)),raw_ber=float(np.mean((ss[zero]>0)!=coded)),aligned_raw_ber=float(np.mean((ss[chosen]>0)!=coded)) if ok else None,signature_ber=float(np.mean(decoded!=true_bits)) if decoded is not None else None,decode_failure=int(n_decoded==0),decoded_hypotheses=n_decoded,verified_hypotheses=len(ok),angle=angles[chosen] if ok else None,n_hypotheses=len(angles),tag_bits=128,carrier_bits=len(coded),auth_failure_reason='accepted' if ok else 'tag_mismatch' if n_decoded else 'decode_failure')
+def _case(task):
  h,im,wn,wm,n,conf,attacks,methods,outdir=task
  w=np.asarray(wm.resize((n,n),Image.Resampling.BICUBIC),float);rec=f'{h}|{wn}|{n}'
  pc=Config(**conf['proposed']);t=time.perf_counter();base,k,checks=embed(im,w,pc.alpha,prep(im),True);base_ms=1000*(time.perf_counter()-t)
  assert checks['iwt_exact'] and checks['arnold_exact'] and checks['ideal_w_rel']<1e-8
- g=geometry(base);items={};rows=[];local_keys={};diagnostics={}
- if any(m in methods for m in ('proposed','no_sync')):
-  t=time.perf_counter();z,ids=embed_authentication(base,k,BENCH_KEY,rec,pc,prepared_geometry=g);ms=base_ms+1000*(time.perf_counter()-t);items['proposed']=(z,(ids,'bch',pc.cap,pc.tau),ms);items['no_sync']=items['proposed']
+ g=geometry(base);items={};rows=[];local_keys={};local_bases={};diagnostics={}
+ if any(m in methods for m in ('proposed','no_sync','hard_bch')):
+  t=time.perf_counter();z,ids=embed_authentication(base,k,BENCH_KEY,rec,pc,prepared_geometry=g);ms=base_ms+1000*(time.perf_counter()-t);items['proposed']=(z,(ids,'bch',pc.cap,pc.tau),ms);items['no_sync']=items['proposed'];items['hard_bch']=items['proposed']
  for method in methods:
   t=time.perf_counter()
   if method in PAPERS:
@@ -59,31 +66,52 @@ def case(task):
   elif method=='docx_unsigned':items[method]=(base,None,base_ms)
   elif method=='docx_luo_corrected':
    b=tag(k,'direct_fixed',8,[],rec);z,ids=oam_embed(base,b,.12,True);items[method]=(z,ids,base_ms+1000*(time.perf_counter()-t))
-  elif method in ('no_cost_filter','fixed_margin','no_ecc','direct_update','no_gap_filter','no_radius_filter','no_schur','no_arnold'):
-   cap=1. if method=='no_cost_filter' else pc.cap;tau=.03 if method=='fixed_margin' else pc.tau;code='raw' if method=='no_ecc' else 'bch'
+  elif method in ('no_cost_filter','fixed_margin','no_ecc','direct_update','no_gap_filter','no_radius_filter','no_schur','no_arnold','legacy_carriers','legacy_margin','original_version'):
+   cap=1. if method=='no_cost_filter' else .4 if method=='original_version' else pc.cap;tau=.03 if method=='fixed_margin' else 40. if method=='original_version' else pc.tau;code='raw' if method=='no_ecc' else 'bch'
    gg,kk=g,k;ms0=base_ms
-   if method in ('no_schur','no_arnold'):
-    start=time.perf_counter();bb,kk,_=embed(im,w,pc.alpha,prep(im,schur=method!='no_schur'),arnold=method!='no_arnold');gg=geometry(bb);ms0=0.;t=start
+   if method in ('no_schur','no_arnold','original_version'):
+    start=time.perf_counter();bb,kk,_=embed(im,w,ALPHA[n] if method=='original_version' else pc.alpha,prep(im,schur=method!='no_schur'),arnold=method!='no_arnold');gg=geometry(bb);local_bases[method]=bb;ms0=0.;t=start
    local_keys[method]=kk
-   z,ids,_,_=embed_sig(gg,kk,rec,code,cap,tau,BENCH_KEY,direct_update=method=='direct_update',gap_min=0 if method=='no_gap_filter' else 40,radius_min=0 if method=='no_radius_filter' else .25);items[method]=(z,(ids,code,cap,tau),ms0+1000*(time.perf_counter()-t))
+   z,ids,_,_=embed_sig(gg,kk,rec,code,cap,tau,BENCH_KEY,direct_update=method=='direct_update',gap_min=0 if method=='no_gap_filter' else 40,radius_min=0 if method=='no_radius_filter' else .25,selection='legacy' if method in ('legacy_carriers','original_version') else 'stable',margin_model='legacy' if method in ('legacy_margin','original_version') else 'gap');items[method]=(z,(ids,code,cap,tau),ms0+1000*(time.perf_counter()-t))
  for method in methods:
   z,meta,ms=items[method];pq,sq=quality(im,z);kk=local_keys.get(method,k);mse=float(np.mean((im.astype(float)-z)**2));maxerr=int(np.max(abs(im.astype(int)-z.astype(int))))
+  before=local_bases.get(method,base);qfields={}
+  if method not in PAPERS:
+   pb,sb=quality(im,before);qfields=dict(psnr_before_auth=pb,psnr_after_auth=pq,psnr_auth_only=float(psnr(before,z)),delta_psnr=pb-pq,ssim_before_auth=sb,mse_before_auth=float(np.mean((im.astype(float)-before)**2)),mse_auth_only=float(np.mean((before.astype(float)-z)**2)))
   for a in attacks:
-   at=distort(z,a,case_seed(h,wn,n,a));t=time.perf_counter();extra={}
-   if method in PAPERS:
-    ws=extract_paper(at,meta);ok,ber=verify_paper(at,meta);extra=dict(asr=ok,signature_ber=ber,tag_bits=8 if method=='luo_2021' else 0,carrier_bits=8 if method=='luo_2021' else 0)
-   else:
-    ws=[extract(at,kk,schur=method!='no_schur',arnold=method!='no_arnold')]
-    if method=='docx_luo_corrected':
-     got=oam_read(at,meta,True);b=tag(k,'direct_fixed',8,[],rec);ber=float(np.mean(got!=b));extra=dict(asr=int(ber==0),signature_ber=ber,tag_bits=8,carrier_bits=8)
-    elif method!='docx_unsigned':
-     ids,code,cap,tau=meta;extra=signature_metrics(at,kk,rec,ids,code,cap,tau,[0.] if method=='no_sync' else ANGLES)
-     extra['nc_unaligned']=metrics(w,ws)['nc']
-     if extra['angle']:ws=[extract(rot(at,extra['angle']),kk,schur=method!='no_schur',arnold=method!='no_arnold')]
-    else:extra=dict(asr=None,tag_bits=0,carrier_bits=0)
-   row=dict(host=h,split='train' if h in TRAIN else 'test',watermark=wn,n=n,method=method,group='paper_comparison' if method in MAIN else 'ablation',attack=a,attack_family=next((g for g,aa in GROUPS.items() if a in aa),'clean'),psnr=pq,ssim=sq,mse=mse,max_pixel_error=maxerr,embed_ms=ms,extract_ms=1000*(time.perf_counter()-t),**metrics(w,ws),**extra);row['authorized_nc']=row['nc'] if row.get('asr')==1 else None;rows.append(row)
+   try:
+    at=distort(z,a,case_seed(h,wn,n,a));t=time.perf_counter();extra={};verify_ms=0.
+    if method in PAPERS:
+     ws=extract_paper(at,meta);vt=time.perf_counter();ok,ber=verify_paper(at,meta);verify_ms=1000*(time.perf_counter()-vt);extra=dict(asr=ok,signature_ber=ber,tag_bits=8 if method=='luo_2021' else 0,carrier_bits=8 if method=='luo_2021' else 0)
+    else:
+     ws=[extract(at,kk,schur=method!='no_schur',arnold=method!='no_arnold')]
+     if method=='docx_luo_corrected':
+      got=oam_read(at,meta,True);b=tag(k,'direct_fixed',8,[],rec);ber=float(np.mean(got!=b));extra=dict(asr=int(ber==0),signature_ber=ber,tag_bits=8,carrier_bits=8)
+     elif method!='docx_unsigned':
+      ids,code,cap,tau=meta;vt=time.perf_counter();extra=signature_metrics(at,kk,rec,ids,code,cap,tau,[0.] if method=='no_sync' else ANGLES,reliable=method not in ('hard_bch','original_version'));verify_ms=1000*(time.perf_counter()-vt)
+      extra['nc_unaligned']=metrics(w,ws)['nc']
+      if extra['angle']:ws=[extract(rot(at,extra['angle']),kk,schur=method!='no_schur',arnold=method!='no_arnold')]
+     else:extra=dict(asr=None,tag_bits=0,carrier_bits=0)
+    row=dict(host=h,split='train' if h in TRAIN else 'test',watermark=wn,n=n,method=method,group='paper_comparison' if method in MAIN else 'ablation',attack=a,attack_family=next((g for g,aa in GROUPS.items() if a in aa),'clean'),psnr=pq,ssim=sq,mse=mse,max_pixel_error=maxerr,embed_ms=ms,extract_ms=1000*(time.perf_counter()-t),**metrics(w,ws),**extra);row.update(qfields,status='ok',auth_status='not_applicable' if row.get('asr') is None else 'accepted' if row['asr']==1 else 'rejected',verification_ms=verify_ms,payload_pipeline_ms=max(0.,row['extract_ms']-verify_ms),attack_changed=bool(np.any(at!=z)),attack_psnr=float(psnr(z,at)));row['authorized_nc']=row['nc'] if row.get('asr')==1 else None;rows.append(row)
+   except Exception as e:
+    rows.append(dict(host=h,split='train' if h in TRAIN else 'test',watermark=wn,n=n,method=method,group='paper_comparison' if method in MAIN else 'ablation',attack=a,attack_family=next((g for g,aa in GROUPS.items() if a in aa),'clean'),psnr=pq,ssim=sq,mse=mse,embed_ms=ms,**qfields,status='execution_error',auth_status='execution_error',error=f'{type(e).__name__}: {e}',asr=np.nan,nc=np.nan,extract_ms=np.nan,nc_clipped=np.nan,ber_threshold=np.nan,mae=np.nan,rmse=np.nan))
   print(h,wn,n,method,'done',flush=True)
  path=outdir/'cases'/f'{h}__{wn}__{n}.csv';tmp=path.with_suffix('.tmp');pd.DataFrame(rows).to_csv(tmp,index=False);tmp.replace(path);return len(rows)
+def case(task):
+ from tempfile import TemporaryDirectory
+ h,im,wn,wm,n,conf,attacks,methods,outdir=task
+ try:return _case(task)
+ except Exception as e:print("Isolating failed batch:",type(e).__name__,str(e),flush=True)
+ frames=[]
+ for method in methods:
+  # Use existing core and isolate errors to a single method. Keep all planned rows.
+  try:
+   with TemporaryDirectory(dir=outdir) as tmp:
+    root=Path(tmp);(root/'cases').mkdir();_case((h,im,wn,wm,n,conf,attacks,[method],root))
+    frames.append(pd.read_csv(root/'cases'/f'{h}__{wn}__{n}.csv'))
+  except Exception as e:
+   frames.append(pd.DataFrame([dict(host=h,split='train' if h in TRAIN else 'test',watermark=wn,n=n,method=method,group='paper_comparison' if method in MAIN else 'ablation',attack=a,attack_family=next((g for g,aa in GROUPS.items() if a in aa),'clean'),status='method_error',auth_status='method_error',error=f'{type(e).__name__}: {e}',asr=np.nan,nc=np.nan,psnr=np.nan,ssim=np.nan,embed_ms=np.nan,extract_ms=np.nan,nc_clipped=np.nan,ber_threshold=np.nan,mae=np.nan,rmse=np.nan) for a in attacks]))
+ d=pd.concat(frames,ignore_index=True);path=outdir/'cases'/f'{h}__{wn}__{n}.csv';tmp=path.with_suffix('.tmp');d.to_csv(tmp,index=False);tmp.replace(path);return len(d)
 def summarize(outdir):
  fs=sorted((outdir/'cases').glob('*.csv'))
  if not fs:return
@@ -102,7 +130,9 @@ def main():
   assert a.phase=='benchmark','Use --smoke with --phase benchmark';hosts={h:hosts[h] for h in ('airplane','athens')};wms=dict(list(wms.items())[:1]);attacks=['clean','jpeg70','jp2_7','rotation5','gn_0.05']
  else:attacks=ATTACKS
  if a.phase in ('calibrate','all'):
+  from framework.revision import calibrate_proposal
   conf=calibrate(train,wms,sizes,out)
+  for size,p in calibrate_proposal(train,wms,sizes,out).items():conf[size]['proposed']=p
  else:conf=json.loads(Path(a.config).read_text()) if a.config else {str(n):params_default(n) for n in sizes}
  if a.phase=='calibrate':
   (out/'locked_config.json').write_text(json.dumps(conf,indent=2));return

@@ -117,17 +117,30 @@ def run_security(hosts,wms,conf,out,smoke=False):
   u,v,s,a,nn=m['k'];ss=s.copy();ss[0,0]+=1
   trial(h,wn,'matrix_tamper',z,dict(m,k=(u,v,ss,a,nn)),BENCH_KEY,False)
   # Cache decoded tags: different keys change expected tag only, not image or grid.
-  decoded=[dec(x,p.code) for x in score_grid(z,m['ids'],ANGLES)];decoded=[np.packbits(x).tobytes() for x in decoded if x is not None]
+  decoded={np.packbits(b).tobytes() for x in score_grid(z,m['ids'],ANGLES) for b in decoded_candidates(x,p.code)}
   for j in range(2 if smoke else 40):
    wrong=rng.bytes(32);want=expected(m['k'],m['record'],m['ids'],p.code,p.cap,p.tau,wrong)
    rows.append(dict(host=h,watermark=wn,scenario='wrong_key',positive=0,accepted=int(any(hmac.compare_digest(x,want) for x in decoded)),other=j))
+  # Report content manipulation separately: metadata authentication does not guarantee pixel integrity.
+  for side in (32,64,128):
+   modified=z.copy();y=x=(512-side)//2;modified[y:y+side,x:x+side]=255-modified[y:y+side,x:x+side]
+   trial(h,wn,f'local_content_{side}',modified,m,BENCH_KEY,False)
+  wrong=bytearray(BENCH_KEY);wrong[0]^=1
+  trial(h,wn,'single_bit_key',z,m,bytes(wrong),False)
+  if len(cases)>1:
+   other_case=next(q for q in cases if (q[0],q[1])!=(h,wn));other_image=other_case[3]
+   collage=z.copy();collage[:256]=other_image[:256];trial(h,wn,'collage_half',collage,m,BENCH_KEY,False)
+   transplant=other_image.copy()
+   for i in m['ids']:
+    y,x=divmod(int(i),32);transplant[16*y:16*y+16,16*x:16*x+16]=z[16*y:16*y+16,16*x:16*x+16]
+   trial(h,wn,'carrier_transplant',transplant,m,BENCH_KEY,False)
   for hh,ww,ii,zz,mm in cases:
    if hh==h and ww==wn:continue
    trial(h,wn,'wrong_host' if hh!=h else 'wrong_watermark',zz,m,BENCH_KEY,False,f'{hh}|{ww}')
   write_rows(out/'security_trials.csv',rows)
  df=pd.DataFrame(rows);valid=df.dropna(subset=['accepted']);summ=[]
  for (scenario,pos),g in valid.groupby(['scenario','positive']):
-  count=int(g.accepted.sum());total=len(g);ci=binomtest(count,total).proportion_ci();summ.append(dict(scenario=scenario,positive=pos,trials=total,accepted=count,acceptance_rate=count/total,ci95_low=ci.low,ci95_high=ci.high))
+  count=int(g.accepted.sum());total=len(g);ci=binomtest(count,total).proportion_ci();summ.append(dict(scenario=scenario,positive=pos,trials=total,accepted=count,acceptance_rate=count/total,tar=count/total if pos else np.nan,far=count/total if not pos else np.nan,frr=1-count/total if pos else np.nan,trr=1-count/total if not pos else np.nan,ci95_low=ci.low,ci95_high=ci.high))
  write_rows(out/'security_summary.csv',summ);print('security complete',len(rows),flush=True)
 
 def run_stats(source,out):
