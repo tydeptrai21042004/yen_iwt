@@ -6,7 +6,7 @@ from dataclasses import replace
 
 # Subset of the same 60-condition registry. No extra attack definitions.
 DIAGNOSTIC=('clean','jpeg70','jp2_7','webp70','gn_0.005','median5','rotation5','scale0.8','crop20')
-TARGETS=(40,43,45,48)
+TARGETS=(40,45,50)
 
 def wm_array(wm,n):return np.asarray(wm.resize((n,n),Image.Resampling.BICUBIC),float)
 def metadata_bytes(k):return sum(x.nbytes for x in k if isinstance(x,np.ndarray))
@@ -15,7 +15,7 @@ def evaluate(im,w,h,wn,n,method,p,attacks=DIAGNOSTIC,prepared=None):
  if method=='proposed':
   pc=Config(**p);diag={}
   z,meta,base,checks=embed_image(im,w,BENCH_KEY,rec,pc,prepared,diagnostics=diag)
-  k,ids=meta['k'],meta['ids'];bits=np.unpackbits(np.frombuffer(expected(k,rec,ids,pc.code,pc.cap,pc.tau,BENCH_KEY),dtype=np.uint8));coded=enc(bits,pc.code)
+  k,ids=meta['k'],meta['ids'];rec=meta['record'];bits=np.unpackbits(np.frombuffer(expected(k,rec,ids,pc.code,pc.cap,pc.tau,BENCH_KEY),dtype=np.uint8));coded=enc(bits,pc.code)
   row.update(checks);row.update(diag);row['metadata_array_bytes']=metadata_bytes(k)+ids.nbytes;row['carrier_bits']=len(coded);row['tag_bits']=128
   ss=score_grid(z,ids,[0.])[0];row['post_rounding_min_signed_margin']=float(np.min((2*coded.astype(float)-1)*ss));row['post_rounding_raw_ber']=float(np.mean((ss>0)!=coded))
  else:
@@ -34,8 +34,8 @@ def evaluate(im,w,h,wn,n,method,p,attacks=DIAGNOSTIC,prepared=None):
 def parameter_grid(n,base):
  yield 'default',1.,dict(base)
  for f in (.25,.5,1.5,2.):yield 'alpha_factor',f,dict(base,alpha=base['alpha']*f)
- for v in (.2,.6,.8,1.):yield 'cap',v,dict(base,cap=v)
- for v in (10.,20.,60.,80.):yield 'tau',v,dict(base,tau=v)
+ for v in (.08,.12,.16):yield 'content_threshold',v,dict(base,content_threshold=v)
+ for v in (2.,5.,10.,15.,20.):yield 'tau',v,dict(base,tau=v)
 
 def write_rows(path,rows):
  pd.DataFrame(rows).to_csv(path.with_suffix('.tmp'),index=False);path.with_suffix('.tmp').replace(path)
@@ -93,6 +93,7 @@ def run_pareto(train,test,wms,sizes,conf,out,smoke=False):
    if not ok:continue
    for target in TARGETS:
     best=min(ok,key=lambda r:abs(r['mean_psnr']-target));q=json.loads(best['params']);selected.append(dict(best,target=target,calibration_gap=best['mean_psnr']-target,within_1db=abs(best['mean_psnr']-target)<=1))
+    if abs(best['mean_psnr']-target)>1:continue
     for h,im in test.items():
      for wn,wm in wms.items():
       try:rr=evaluate(im,wm_array(wm,n),h,wn,n,method,q,('clean','jpeg70') if smoke else DIAGNOSTIC)
@@ -109,11 +110,13 @@ def run_security(hosts,wms,conf,out,smoke=False):
    try:z,m,_,_=embed_image(im,wm_array(wm,n),BENCH_KEY,f'{h}|{wn}|{n}',p);cases.append((h,wn,im,z,m))
    except ValueError as e:rows.append(dict(host=h,watermark=wn,scenario='embedding_failure',error=str(e)))
  def trial(h,wn,scenario,z,m,key,positive,other=None):
-  ok,angle,_=authenticate(z,m,key);rows.append(dict(host=h,watermark=wn,scenario=scenario,positive=int(positive),accepted=int(ok),angle=angle,other=other))
+  ok,angle,_=authenticate(z,m,key);rows.append(dict(host=h,watermark=wn,scenario=scenario,positive=int(positive),accepted=int(ok),angle=angle,other=other,content_distance=content_distance(rot(z,angle) if angle else z,m['record']),diagnostic_nc=nc(wm_array(wms[wn],n),extract(rot(z,angle) if angle else z,m['k']))))
  for h,wn,im,z,m in cases:
   trial(h,wn,'genuine',z,m,BENCH_KEY,True)
   trial(h,wn,'unwatermarked',im,m,BENCH_KEY,False)
   trial(h,wn,'record_tamper',z,dict(m,record=m['record']+'|tamper'),BENCH_KEY,False)
+  fields=record_fields(m['record']);fields['descriptor'][0]=(fields['descriptor'][0]+1)%256
+  trial(h,wn,'descriptor_tamper',z,dict(m,record=CONTENT_PREFIX+json.dumps(fields,sort_keys=True,separators=(',',':'))),BENCH_KEY,False)
   u,v,s,a,nn=m['k'];ss=s.copy();ss[0,0]+=1
   trial(h,wn,'matrix_tamper',z,dict(m,k=(u,v,ss,a,nn)),BENCH_KEY,False)
   # Cache decoded tags: different keys change expected tag only, not image or grid.
@@ -121,7 +124,7 @@ def run_security(hosts,wms,conf,out,smoke=False):
   for j in range(2 if smoke else 40):
    wrong=rng.bytes(32);want=expected(m['k'],m['record'],m['ids'],p.code,p.cap,p.tau,wrong)
    rows.append(dict(host=h,watermark=wn,scenario='wrong_key',positive=0,accepted=int(any(hmac.compare_digest(x,want) for x in decoded)),other=j))
-  # Report content manipulation separately: metadata authentication does not guarantee pixel integrity.
+  # Descriptor-bound authentication is perceptual, not exact pixel integrity.
   for side in (32,64,128):
    modified=z.copy();y=x=(512-side)//2;modified[y:y+side,x:x+side]=255-modified[y:y+side,x:x+side]
    trial(h,wn,f'local_content_{side}',modified,m,BENCH_KEY,False)

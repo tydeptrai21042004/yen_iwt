@@ -37,10 +37,10 @@ def run_case(eid,h,im,wn,wm,n,params,out,smoke):
         d={};z,m,b,c=embed_image(im,w,BENCH_KEY,rec,Config(**p),diagnostics=d);return z,m,b,d
     def evaluate(z,m,a,angles):
         c=m['conf'];at=distort(z,a,case_seed(h,wn,n,a));t=time.perf_counter()
-        auth=signature_metrics(at,m['k'],rec,m['ids'],c.code,c.cap,c.tau,angles)
+        auth=signature_metrics(at,m['k'],m['record'],m['ids'],c.code,c.cap,c.tau,angles,exhaustive=eid=='E10')
         angle=auth['angle'];ws=extract(rot(at,angle) if angle else at,m['k']);return dict(attack=a,extract_ms=1000*(time.perf_counter()-t),**auth,**metrics(w,[ws]))
     if eid=='E12':
-        grid=[('default',params)]+[(f'cap_{v}',dict(params,cap=v)) for v in (.2,.6,.8,1.)]+[(f'tau_{v}',dict(params,tau=v)) for v in (10.,20.,60.,80.)]
+        grid=[('default',params)]+[(f'tau_{v}',dict(params,tau=v)) for v in (2.,5.,10.,15.,20.)]
         if smoke:grid=grid[:2]
         for label,p in grid:
             try:
@@ -62,7 +62,7 @@ def run_case(eid,h,im,wn,wm,n,params,out,smoke):
         err=(z.astype(float)-im)**2;block=err.reshape(32,16,32,16,3).mean(axis=(1,3,4));ids=m['ids'];sel=block.ravel()[ids];other=np.delete(block.ravel(),ids)
         rows.append(dict(base_row,local_mse_selected_mean=sel.mean(),local_mse_unselected_mean=other.mean(),local_mse_max=block.max(),max_pixel_error=np.max(abs(z.astype(float)-im)),auth_layer_mse=np.mean((z.astype(float)-b)**2)))
     elif eid=='E16':
-        want=expected(m['k'],rec,m['ids'],c.code,c.cap,c.tau,BENCH_KEY);bits=enc(np.unpackbits(np.frombuffer(want,dtype=np.uint8)),c.code)
+        want=expected(m['k'],m['record'],m['ids'],c.code,c.cap,c.tau,BENCH_KEY);bits=enc(np.unpackbits(np.frombuffer(want,dtype=np.uint8)),c.code)
         for a in ('clean','jpeg70') if smoke else ('clean','jpeg70','rotation3','gn_0.005','crop20'):
             at=distort(z,a,case_seed(h,wn,n,a));ss=score_grid(at,m['ids'],[0.])[0]
             rows.extend(dict(base_row,attack=a,carrier=i,bit=int(bit),signed_margin=float((2*int(bit)-1)*score),pre_rounding_min_signed_margin=d["pre_rounding_min_signed_margin"],pre_rounding_mean_signed_margin=d["pre_rounding_mean_signed_margin"]) for i,(bit,score) in enumerate(zip(bits,ss)))
@@ -72,7 +72,7 @@ def run_case(eid,h,im,wn,wm,n,params,out,smoke):
         rows.append(dict(base_row,metadata_npz_bytes=size,metadata_array_bytes=sum(x.nbytes for x in m['k'] if isinstance(x,np.ndarray))+m['ids'].nbytes,nominal_payload_bits=8*n*n,metadata_bits_per_payload_bit=size/(n*n),carrier_bits=len(m['ids'])))
     elif eid=='E19':
         for a in ('clean','jpeg70') if smoke else ('clean','jpeg70','jpeg50','rotation5','gn_0.05','crop30','scale0.5'):
-            r=evaluate(z,m,a,angles);rows.append(dict(base_row,failure_type='decode_failure' if r['decode_failure'] else 'tag_mismatch' if not r['asr'] else 'accepted',**r,**d))
+            r=evaluate(z,m,a,angles);rows.append(dict(base_row,failure_type=r['auth_failure_reason'],**r,**d))
     elif eid=='E20':
         folder=out/'images'/f'{h}__{wn}__{n}';folder.mkdir(parents=True,exist_ok=True)
         Image.fromarray(im).save(folder/'original.png');Image.fromarray(z).save(folder/'watermarked.png');Image.fromarray(np.uint8(np.clip(w,0,255))).save(folder/'watermark.png')

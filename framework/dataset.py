@@ -39,3 +39,14 @@ def fingerprint(path):
         if f.is_file():
             h.update(str(f.relative_to(p) if p.is_dir() else f.name).encode());h.update(f.read_bytes())
     return h.hexdigest()
+
+
+def load_color(path='data'):
+    """Color payload is separate from the two original grayscale files."""
+    p=Path(path);name='watermark_color/logo_img.png'
+    if p.is_dir():raw=(p/name).read_bytes()
+    else:
+        with zipfile.ZipFile(p) as z:raw=z.read(name)
+    with Image.open(io.BytesIO(raw)) as im:
+        if im.size!=(512,512):raise ValueError('Expected original 512x512 color logo')
+        return im.copy()

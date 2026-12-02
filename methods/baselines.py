@@ -42,7 +42,7 @@ def oam_read(im,ids=None,corrected=False):
     return ((abs(x)>abs(z)) if corrected else (x<=z)).astype(np.uint8)
 
 
-def embed_paper(im,w,method,params,prepared=None):
+def embed_paper(im,w,method,params,prepared=None,corrected=False):
     y,c,ds=prepare(im,method) if prepared is None else prepared
     n=len(w);keys=[];out=[]
     if method=='moulick_2016':
@@ -62,7 +62,7 @@ def embed_paper(im,w,method,params,prepared=None):
     base=rgb(out[0] if method=='liu_tan_2002' else iw(tuple(np.rint(x).astype(np.int64) for x in out)),c)
     meta=dict(method=method,keys=keys,n=n)
     if method=='luo_2021':
-        bits=luo_tag(keys);base,ids=oam_embed(base,bits,params['T']);meta['ids']=ids
+        bits=luo_tag(keys);base,ids=oam_embed(base,bits,params['T'],corrected=corrected);meta['ids']=ids;meta['corrected']=bool(corrected)
     return base,meta
 
 
@@ -78,8 +78,9 @@ def extract_paper(im,meta):
     return out
 
 
-def verify_paper(im,meta,corrected=False):
+def verify_paper(im,meta,corrected=None):
     if meta['method']!='luo_2021': return None,None
+    if corrected is None:corrected=meta.get('corrected',False)
     # Expected tag is recomputed from auxiliary matrices, never passed to extractor.
     got=oam_read(im,meta.get('ids') if corrected else None,corrected)
     ber=float(np.mean(got!=luo_tag(meta['keys'])))

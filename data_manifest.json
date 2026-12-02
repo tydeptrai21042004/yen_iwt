@@ -142,5 +142,11 @@
     "bytes": 1251,
     "sha256": "b53073ff716ca037174420f744573367173c9aed44ae92737f8f8e9c5f98f18c",
     "split": "watermark"
+  },
+  {
+    "path": "watermark_color/logo_img.png",
+    "bytes": 279687,
+    "sha256": "e178698e5f54a76beada65eac73d12aa96b8e7268110440f07bb285932b001fc",
+    "split": "color_watermark"
   }
 ]

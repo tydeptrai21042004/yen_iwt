@@ -7,20 +7,20 @@ from framework.attacks import ATTACKS,TRAIN,TEST,GROUPS,distort,case_seed
 from skimage.metrics import structural_similarity
 import pandas as pd
 from framework.dataset import load
-from framework.metrics import quality, metrics
+from framework.metrics import quality, metrics, payload_metrics, payload_nc
 PAPERS=('liu_tan_2002','ganic_eskicioglu_2005','luo_2021','moulick_2016')
 MAIN=('proposed',*PAPERS)
-ABLATIONS=('docx_unsigned','docx_luo_corrected','no_cost_filter','fixed_margin','no_sync','no_ecc','direct_update','no_schur','no_arnold','no_gap_filter','no_radius_filter','legacy_carriers','legacy_margin','hard_bch','original_version')
+ABLATIONS=('docx_unsigned','luo_corrected_adaptation','heuristic_carriers','fixed_margin','no_sync','no_ecc','direct_update','with_schur','no_arnold','no_gap_filter','no_radius_filter','no_content_binding','legacy_margin','hard_bch','original_version')
 BENCH_KEY=hashlib.sha256(b'public reproducibility key; not a deployment secret').digest()
 CAL_ATTACKS=('jpeg70','jpeg50','gn_0.005','median5','scale0.5','rotation5','hist_eq')
 def params_default(n):
- return {'liu_tan_2002':{'ll':ALPHA[n]/2},'ganic_eskicioglu_2005':{'ll':.05,'detail':.005},'luo_2021':{'ll':.05,'detail':.005,'T':.03},'moulick_2016':{'ll':ALPHA[n]},'proposed':{'alpha':ALPHA[n],'cap':.4,'tau':40.}}
+ return {'liu_tan_2002':{'ll':ALPHA[n]/2},'ganic_eskicioglu_2005':{'ll':.05,'detail':.005},'luo_2021':{'ll':.05,'detail':.005,'T':.03},'moulick_2016':{'ll':ALPHA[n]},'proposed':{'alpha':ALPHA[n],'cap':.4,'tau':5.,'content_threshold':.12}}
 def candidates(m,n):
  if m in ('liu_tan_2002','moulick_2016'):return [{'ll':a} for a in (.005,.01,.02,.03,.05,.08,.12,.2)]
  if m=='ganic_eskicioglu_2005':return [{'ll':.05*f,'detail':.005*f} for f in (.25,.5,1,2,4)]
  if m=='luo_2021':return [{'ll':i/100,'detail':j/1000,'T':.03} for i in range(3,7) for j in range(2,9)]
  raise ValueError(m)
-def calibrate(hosts,wms,sizes,outdir):
+def calibrate(hosts,wms,sizes,outdir,color_payload=False):
  assert set(hosts)<=TRAIN and hosts
  table=[];frozen={str(n):params_default(n) for n in sizes}
  for m in PAPERS:
@@ -32,67 +32,67 @@ def calibrate(hosts,wms,sizes,outdir):
     for h,im in hosts.items():
      for wn,wm in wms.items():
       w=np.asarray(wm.resize((n,n),Image.Resampling.BICUBIC),float);z,meta=embed_paper(im,w,m,p,cache[h]);pq,sq=quality(im,z)
-      ncs=[metrics(w,extract_paper(distort(z,a,case_seed(h,wn,n,a)),meta))['nc'] for a in CAL_ATTACKS]
+      ncs=[payload_nc(w,extract_paper(distort(z,a,case_seed(h,wn,n,a)),meta),color_payload) for a in CAL_ATTACKS]
       obj=1/max(pq,1e-9)+1/max(sq,1e-9)+1-np.mean(ncs);vals.append((pq,sq,np.mean(ncs),obj))
-    pq,sq,nn,obj=np.mean(vals,axis=0);row=dict(method=m,n=n,params=json.dumps(p,sort_keys=True),psnr=pq,ssim=sq,nc=nn,objective=obj,psnr_floor_met=bool(pq>=43));table.append(row);scores.append((p,row));pd.DataFrame(table).to_csv(outdir/'calibration.csv',index=False)
-   eligible=[x for x in scores if x[1]['psnr_floor_met']];best=max(eligible,key=lambda x:(x[1]['nc'],x[1]['psnr'])) if eligible else max(scores,key=lambda x:x[1]['psnr'])
-   frozen[str(n)][m]=best[0];print('CALIBRATED',m,n,best,flush=True)
+    pq,sq,nn,obj=np.mean(vals,axis=0);row=dict(method=m,n=n,params=json.dumps(p,sort_keys=True),psnr=pq,ssim=sq,nc=nn,objective=obj,psnr_floor_met=bool(pq>=45),feasible=bool(pq>=45 and sq>=.98),selected=False);table.append(row);scores.append((p,row));pd.DataFrame(table).to_csv(outdir/'calibration.csv',index=False)
+   eligible=[x for x in scores if x[1]['feasible']];best=max(eligible,key=lambda x:(x[1]['nc'],x[1]['psnr'])) if eligible else max(scores,key=lambda x:x[1]['psnr'])
+   best[1]['selected']=True;best[1]['fallback_infeasible']=not bool(eligible);pd.DataFrame(table).to_csv(outdir/'calibration.csv',index=False);frozen[str(n)][m]=best[0];print('CALIBRATED',m,n,best,flush=True)
  return frozen
-def signature_metrics(im,k,rec,ids,code,cap,tau,angles,reliable=True):
+def signature_metrics(im,k,rec,ids,code,cap,tau,angles,reliable=True,exhaustive=False,require_content=True):
  want=expected(k,rec,ids,code,cap,tau,BENCH_KEY);true_bits=np.unpackbits(np.frombuffer(want,dtype=np.uint8));coded=enc(true_bits,code)
- ss=score_grid(im,ids,angles=angles);decodes=[];ok=[];n_decoded=0
- for i,z in enumerate(ss):
-  first=None;matched=None
-  for bits in decoded_candidates(z,code,reliable):
-   if first is None:first=bits
-   if hmac.compare_digest(np.packbits(bits).tobytes(),want):matched=bits;break
-  if first is not None:n_decoded+=1
-  if matched is not None:ok.append(i)
-  decodes.append(matched if matched is not None else first)
- zero=angles.index(0.);chosen=min(ok,key=lambda i:(abs(angles[i]),angles[i])) if ok else zero;decoded=decodes[chosen]
- return dict(asr=int(bool(ok)),raw_ber=float(np.mean((ss[zero]>0)!=coded)),aligned_raw_ber=float(np.mean((ss[chosen]>0)!=coded)) if ok else None,signature_ber=float(np.mean(decoded!=true_bits)) if decoded is not None else None,decode_failure=int(n_decoded==0),decoded_hypotheses=n_decoded,verified_hypotheses=len(ok),angle=angles[chosen] if ok else None,n_hypotheses=len(angles),tag_bits=128,carrier_bits=len(coded),auth_failure_reason='accepted' if ok else 'tag_mismatch' if n_decoded else 'decode_failure')
+ chosen,rows=search(im,ids,code,want,rec,angles,reliable,exhaustive,require_content)
+ zero=next(r for r in rows if r['angle']==0);selected=next((r for r in rows if r['ok']),zero);decoded=selected['decoded'];n_decoded=sum(r['decoded'] is not None for r in rows);tag_ok=any(r['tag_ok'] for r in rows)
+ distances=[r['content_distance'] for r in rows if r['content_distance'] is not None]
+ return dict(asr=int(chosen is not None),raw_ber=float(np.mean((zero['scores']>0)!=coded)),aligned_raw_ber=float(np.mean((selected['scores']>0)!=coded)) if chosen is not None else None,signature_ber=float(np.mean(decoded!=true_bits)) if decoded is not None else None,decode_failure=int(n_decoded==0),decoded_hypotheses=n_decoded,verified_hypotheses=sum(r['ok'] for r in rows),angle=chosen,n_hypotheses=len(rows),available_hypotheses=len(angles),exhaustive_search=bool(exhaustive),tag_match=int(tag_ok),content_distance=min(distances) if distances else None,tag_bits=128,carrier_bits=len(coded),auth_failure_reason='accepted' if chosen is not None else 'content_mismatch' if tag_ok else 'tag_mismatch' if n_decoded else 'decode_failure')
 def _case(task):
  h,im,wn,wm,n,conf,attacks,methods,outdir=task
- w=np.asarray(wm.resize((n,n),Image.Resampling.BICUBIC),float);rec=f'{h}|{wn}|{n}'
- pc=Config(**conf['proposed']);t=time.perf_counter();base,k,checks=embed(im,w,pc.alpha,prep(im),True);base_ms=1000*(time.perf_counter()-t)
- assert checks['iwt_exact'] and checks['arnold_exact'] and checks['ideal_w_rel']<1e-8
- g=geometry(base);items={};rows=[];local_keys={};local_bases={};diagnostics={}
+ w=np.asarray(wm.resize((n,n),Image.Resampling.BICUBIC),float);rec=f'{h}|{wn}|{n}';color_payload=wn.startswith('rgb_');layout='rgb_packed' if color_payload else 'gray'
+ pc=Config(**conf['proposed']);base=k=g=None;base_ms=geom_ms=0.;bound_rec=None
+ if any(m not in PAPERS and m!='luo_corrected_adaptation' for m in methods):
+  t=time.perf_counter();base,k,_=embed(im,w,pc.alpha,prep(im));base_ms=1000*(time.perf_counter()-t)
+  t=time.perf_counter();g=geometry(base);bound_rec=bind_record(rec,base,pc.content_threshold,layout);geom_ms=1000*(time.perf_counter()-t)
+ items={};rows=[];local_keys={};local_bases={};diagnostics={}
  if any(m in methods for m in ('proposed','no_sync','hard_bch')):
-  t=time.perf_counter();z,ids=embed_authentication(base,k,BENCH_KEY,rec,pc,prepared_geometry=g);ms=base_ms+1000*(time.perf_counter()-t);items['proposed']=(z,(ids,'bch',pc.cap,pc.tau),ms);items['no_sync']=items['proposed'];items['hard_bch']=items['proposed']
+  t=time.perf_counter();z,ids=embed_authentication(base,k,BENCH_KEY,bound_rec,pc,prepared_geometry=g);ms=base_ms+geom_ms+1000*(time.perf_counter()-t);items['proposed']=(z,(ids,'bch',pc.cap,pc.tau,bound_rec),ms);items['no_sync']=items['proposed'];items['hard_bch']=items['proposed']
  for method in methods:
   t=time.perf_counter()
   if method in PAPERS:
    z,meta=embed_paper(im,w,method,conf[method]);items[method]=(z,meta,1000*(time.perf_counter()-t))
   elif method=='docx_unsigned':items[method]=(base,None,base_ms)
-  elif method=='docx_luo_corrected':
-   b=tag(k,'direct_fixed',8,[],rec);z,ids=oam_embed(base,b,.12,True);items[method]=(z,ids,base_ms+1000*(time.perf_counter()-t))
-  elif method in ('no_cost_filter','fixed_margin','no_ecc','direct_update','no_gap_filter','no_radius_filter','no_schur','no_arnold','legacy_carriers','legacy_margin','original_version'):
-   cap=1. if method=='no_cost_filter' else .4 if method=='original_version' else pc.cap;tau=.03 if method=='fixed_margin' else 40. if method=='original_version' else pc.tau;code='raw' if method=='no_ecc' else 'bch'
-   gg,kk=g,k;ms0=base_ms
-   if method in ('no_schur','no_arnold','original_version'):
-    start=time.perf_counter();bb,kk,_=embed(im,w,ALPHA[n] if method=='original_version' else pc.alpha,prep(im,schur=method!='no_schur'),arnold=method!='no_arnold');gg=geometry(bb);local_bases[method]=bb;ms0=0.;t=start
+  elif method=='luo_corrected_adaptation':
+   z,meta=embed_paper(im,w,'luo_2021',conf['luo_2021'],corrected=True);items[method]=(z,meta,1000*(time.perf_counter()-t))
+  elif method in ('heuristic_carriers','fixed_margin','no_ecc','direct_update','no_gap_filter','no_radius_filter','with_schur','no_arnold','no_content_binding','legacy_margin','original_version'):
+   cap=.4 if method=='original_version' else pc.cap;tau=.03 if method=='fixed_margin' else 40. if method=='original_version' else pc.tau;code='raw' if method=='no_ecc' else 'bch'
+   gg,kk=g,k;rr=bound_rec;ms0=base_ms+geom_ms
+   if method in ('with_schur','no_arnold','original_version'):
+    start=time.perf_counter();bb,kk,_=embed(im,w,ALPHA[n] if method=='original_version' else pc.alpha,prep(im,schur=method in ('with_schur','original_version')),arnold=method!='no_arnold');gg=geometry(bb);rr=bind_record(rec,bb,pc.content_threshold,layout);local_bases[method]=bb;ms0=0.;t=start
    local_keys[method]=kk
-   z,ids,_,_=embed_sig(gg,kk,rec,code,cap,tau,BENCH_KEY,direct_update=method=='direct_update',gap_min=0 if method=='no_gap_filter' else 40,radius_min=0 if method=='no_radius_filter' else .25,selection='legacy' if method in ('legacy_carriers','original_version') else 'stable',margin_model='legacy' if method in ('legacy_margin','original_version') else 'gap');items[method]=(z,(ids,code,cap,tau),ms0+1000*(time.perf_counter()-t))
+   z,ids,_,_=embed_sig(gg,kk,rr,code,cap,tau,BENCH_KEY,direct_update=method=='direct_update',gap_min=0 if method=='no_gap_filter' else 40,radius_min=0 if method=='no_radius_filter' else .25,selection='legacy' if method=='original_version' else 'stable' if method=='heuristic_carriers' else 'optimal',margin_model='legacy' if method in ('legacy_margin','original_version') else 'gap' if method=='fixed_margin' else 'certified');items[method]=(z,(ids,code,cap,tau,rr),ms0+1000*(time.perf_counter()-t))
  for method in methods:
   z,meta,ms=items[method];pq,sq=quality(im,z);kk=local_keys.get(method,k);mse=float(np.mean((im.astype(float)-z)**2));maxerr=int(np.max(abs(im.astype(int)-z.astype(int))))
   before=local_bases.get(method,base);qfields={}
-  if method not in PAPERS:
-   pb,sb=quality(im,before);qfields=dict(psnr_before_auth=pb,psnr_after_auth=pq,psnr_auth_only=float(psnr(before,z)),delta_psnr=pb-pq,ssim_before_auth=sb,mse_before_auth=float(np.mean((im.astype(float)-before)**2)),mse_auth_only=float(np.mean((before.astype(float)-z)**2)))
+  def array_bytes(obj):
+   if isinstance(obj,np.ndarray):return obj.nbytes
+   if isinstance(obj,dict):return sum(array_bytes(v) for v in obj.values())
+   if isinstance(obj,(tuple,list)):return sum(array_bytes(v) for v in obj)
+   return 0
+  if method in PAPERS or method=='luo_corrected_adaptation':qfields['metadata_array_bytes']=array_bytes(meta)
+  elif method!='docx_unsigned':qfields['metadata_array_bytes']=array_bytes(kk)+array_bytes(meta[0]);qfields['content_record_bytes']=len(meta[-1].encode())
+  else:qfields['metadata_array_bytes']=array_bytes(kk)+array_bytes(meta)
+  if method not in PAPERS and method!='luo_corrected_adaptation':
+   pb,sb=quality(im,before);qfields.update(psnr_before_auth=pb,psnr_after_auth=pq,psnr_auth_only=float(psnr(before,z)),delta_psnr=pb-pq,ssim_before_auth=sb,mse_before_auth=float(np.mean((im.astype(float)-before)**2)),mse_auth_only=float(np.mean((before.astype(float)-z)**2)))
   for a in attacks:
    try:
     at=distort(z,a,case_seed(h,wn,n,a));t=time.perf_counter();extra={};verify_ms=0.
-    if method in PAPERS:
-     ws=extract_paper(at,meta);vt=time.perf_counter();ok,ber=verify_paper(at,meta);verify_ms=1000*(time.perf_counter()-vt);extra=dict(asr=ok,signature_ber=ber,tag_bits=8 if method=='luo_2021' else 0,carrier_bits=8 if method=='luo_2021' else 0)
+    if method in PAPERS or method=='luo_corrected_adaptation':
+     ws=extract_paper(at,meta);vt=time.perf_counter();ok,ber=verify_paper(at,meta);verify_ms=1000*(time.perf_counter()-vt);extra=dict(asr=ok,signature_ber=ber,tag_bits=8 if method in ('luo_2021','luo_corrected_adaptation') else 0,carrier_bits=8 if method in ('luo_2021','luo_corrected_adaptation') else 0)
     else:
-     ws=[extract(at,kk,schur=method!='no_schur',arnold=method!='no_arnold')]
-     if method=='docx_luo_corrected':
-      got=oam_read(at,meta,True);b=tag(k,'direct_fixed',8,[],rec);ber=float(np.mean(got!=b));extra=dict(asr=int(ber==0),signature_ber=ber,tag_bits=8,carrier_bits=8)
-     elif method!='docx_unsigned':
-      ids,code,cap,tau=meta;vt=time.perf_counter();extra=signature_metrics(at,kk,rec,ids,code,cap,tau,[0.] if method=='no_sync' else ANGLES,reliable=method not in ('hard_bch','original_version'));verify_ms=1000*(time.perf_counter()-vt)
-      extra['nc_unaligned']=metrics(w,ws)['nc']
-      if extra['angle']:ws=[extract(rot(at,extra['angle']),kk,schur=method!='no_schur',arnold=method!='no_arnold')]
-     else:extra=dict(asr=None,tag_bits=0,carrier_bits=0)
-    row=dict(host=h,split='train' if h in TRAIN else 'test',watermark=wn,n=n,method=method,group='paper_comparison' if method in MAIN else 'ablation',attack=a,attack_family=next((g for g,aa in GROUPS.items() if a in aa),'clean'),psnr=pq,ssim=sq,mse=mse,max_pixel_error=maxerr,embed_ms=ms,extract_ms=1000*(time.perf_counter()-t),**metrics(w,ws),**extra);row.update(qfields,status='ok',auth_status='not_applicable' if row.get('asr') is None else 'accepted' if row['asr']==1 else 'rejected',verification_ms=verify_ms,payload_pipeline_ms=max(0.,row['extract_ms']-verify_ms),attack_changed=bool(np.any(at!=z)),attack_psnr=float(psnr(z,at)));row['authorized_nc']=row['nc'] if row.get('asr')==1 else None;rows.append(row)
+     if method!='docx_unsigned':
+      ids,code,cap,tau,rr=meta;vt=time.perf_counter();extra=signature_metrics(at,kk,rr,ids,code,cap,tau,[0.] if method=='no_sync' else ANGLES,reliable=method not in ('hard_bch','original_version'),require_content=method not in ('no_content_binding','original_version'));verify_ms=1000*(time.perf_counter()-vt)
+      ws=[extract(rot(at,extra['angle']) if extra['angle'] else at,kk,arnold=method!='no_arnold')]
+     else:ws=[extract(at,kk)];extra=dict(asr=None,tag_bits=0,carrier_bits=0)
+    extract_ms=1000*(time.perf_counter()-t)
+    row=dict(host=h,split='train' if h in TRAIN else 'test',watermark=wn,n=n,method=method,group='paper_comparison' if method in MAIN else 'ablation',attack=a,attack_family=next((g for g,aa in GROUPS.items() if a in aa),'clean'),psnr=pq,ssim=sq,mse=mse,max_pixel_error=maxerr,embed_ms=ms,extract_ms=extract_ms,**payload_metrics(w,ws,color_payload),**extra);row.update(qfields,payload_layout=layout,payload_rgb_size=n//2 if color_payload else None,nominal_payload_bits=(24*(n//2)**2 if color_payload else 8*n*n),status='ok',auth_status='not_applicable' if row.get('asr') is None else 'accepted' if row['asr']==1 else 'rejected',verification_ms=verify_ms,payload_pipeline_ms=max(0.,row['extract_ms']-verify_ms),attack_changed=bool(np.any(at!=z)),attack_psnr=float(psnr(z,at)));row['authorized_nc']=row['nc'] if row.get('asr')==1 else None;rows.append(row)
    except Exception as e:
     rows.append(dict(host=h,split='train' if h in TRAIN else 'test',watermark=wn,n=n,method=method,group='paper_comparison' if method in MAIN else 'ablation',attack=a,attack_family=next((g for g,aa in GROUPS.items() if a in aa),'clean'),psnr=pq,ssim=sq,mse=mse,embed_ms=ms,**qfields,status='execution_error',auth_status='execution_error',error=f'{type(e).__name__}: {e}',asr=np.nan,nc=np.nan,extract_ms=np.nan,nc_clipped=np.nan,ber_threshold=np.nan,mae=np.nan,rmse=np.nan))
   print(h,wn,n,method,'done',flush=True)

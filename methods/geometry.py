@@ -17,7 +17,7 @@ def decode(scores,m):
     bits,cw=codebook(m);s=np.clip(scores,-.12,.12).reshape(-1,2**m);v=np.argmax(s@(2*cw-1).T,axis=1);return bits[v].reshape(-1)[:128].astype(np.uint8)
 
 def geometry(im):
-    y,c=color(im);b1,b2=dwt(y);a=blocks(b2[0]);u,s,v=np.linalg.svd(a);x,z=u[:,1,0],u[:,2,0];r=np.hypot(x,z);theta=np.arctan2(abs(z),abs(x));gap=s[:,0]-s[:,1];std=a.std(axis=(1,2));energy=np.sum(a[:,1:3]**2,axis=(1,2));return y,c,b1,b2,a,x,z,r,theta,gap,std,energy
+    y,c=color(im);b1,b2=dwt(y);a=blocks(b2[0]);u,s,v=np.linalg.svd(a);x,z=u[:,1,0],u[:,2,0];r=np.hypot(x,z);theta=np.arctan2(abs(z),abs(x));gap=s[:,0]-s[:,1];std=a.std(axis=(1,2));energy=np.sum(a[:,1:3]**2,axis=(1,2));return y,c,b1,b2,a,x,z,r,theta,gap,std,energy,s
 
 def rot(im,a):return np.array(Image.fromarray(im).rotate(a,resample=Image.Resampling.BILINEAR))
 

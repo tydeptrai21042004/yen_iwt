@@ -1,6 +1,6 @@
 """Small independent correctness checks on real images and BCH errors."""
 import argparse,tempfile
-from framework.dataset import load
+from framework.dataset import load,load_color
 from methods.proposed import *
 from methods.baselines import embed_paper,extract_paper,verify_paper
 from framework.attacks import ATTACKS,distort
@@ -35,4 +35,31 @@ def main():
  for name in ATTACKS:
   out=distort(z,name);assert out.shape==im.shape and out.dtype==np.uint8
  print('All 61 conditions return valid RGB arrays',flush=True)
+ from methods.color_payload import pack_rgb,unpack_rgb,resize_rgb
+ from framework.metrics import payload_metrics
+ logo=load_color(a.data)
+ for size in (64,128):
+  rgb_w=resize_rgb(logo,size);packed=pack_rgb(rgb_w);assert np.array_equal(unpack_rgb(packed),rgb_w)
+  assert np.isclose(np.linalg.norm(packed),np.linalg.norm(rgb_w))
+  diag={};zz,mm,bb,_=embed_image(im,packed,key,'color-test',Config(ALPHA[len(packed)]),diagnostics=diag,layout='rgb_packed',check=False)
+  assert diag['certified_slack_min']>0 and diag['orth_max']<1e-12 and diag['spectrum_rel_max']<1e-12
+  # Verify the actual selected set equals the L cheapest admissible carriers.
+  _,_,_,_,aa,xx,zz0,rr,theta,gap,std,energy,singular=geometry(bb)
+  margin=np.maximum(.03,1.01*perturbation_bound(singular,mm['conf'].tau)/np.maximum(rr,1e-12));beta=np.arcsin(np.minimum(margin,.99)/np.sqrt(2));cost=4*np.sin((abs(theta-np.pi/4)+beta)/2)**2*energy
+  pidx=np.arange(len(aa));row,col=pidx//32,pidx%32;valid=(rr>=.25)&(gap>=40)&(margin<=.25)&(row>=2)&(row<30)&(col>=2)&(col<30)
+  eligible=np.flatnonzero(valid);optimal=eligible[np.argsort(cost[eligible],kind='stable')[:255]];assert set(optimal)==set(mm['ids'])
+  with tempfile.TemporaryDirectory() as tmp:
+   save_meta(Path(tmp)/'color.npz',mm);mm=load_meta(Path(tmp)/'color.npz');rec,ok,angle=recover(zz,mm,key);assert ok and rec.shape==rgb_w.shape and nc(rgb_w,rec)>.99
+  want=expected(mm['k'],mm['record'],mm['ids'],mm['conf'].code,mm['conf'].cap,mm['conf'].tau,key)
+  for aa in ('clean','jpeg70','rotation5'):
+   at=distort(zz,aa);short,srows=search(at,mm['ids'],'bch',want,mm['record']);full,frows=search(at,mm['ids'],'bch',want,mm['record'],exhaustive=True);assert short==full and len(srows)<=len(frows)
+  assert not authenticate(im,mm,key)[0]
+  assert not authenticate(zz,dict(mm,record='tampered'),key)[0]
+  for method in PAPERS:
+   out,meta=embed_paper(im,packed,method,params_default(len(packed))[method]);ws=extract_paper(out,meta);res=payload_metrics(packed,ws,True);assert all(np.isfinite(res[k]) for k in ('nc','nc_R','nc_G','nc_B','watermark_psnr','delta_e00'))
+  print(f'RGB {size}: packing, optimal carriers, certificate slack, metadata, authenticated recovery, early/exhaustive equivalence, four baselines PASS',flush=True)
+ # Independent perturbation sanity checks for the stated pre-rounding sufficient bound.
+ for _ in range(100):
+  a0=rng.normal(size=(4,4));u,s,v=np.linalg.svd(a0);e=rng.normal(size=(4,4));eps=.001;e*=eps/np.linalg.norm(e,2);up=np.linalg.svd(a0+e)[0][:,0];bound=perturbation_bound(s[None,:],eps)[0];d=lambda u:abs(u[1])-abs(u[2]);assert abs(d(up)-d(u[:,0]))<=bound+1e-12
+ print('100 synthetic perturbation-bound checks PASS',flush=True)
 if __name__=='__main__':main()

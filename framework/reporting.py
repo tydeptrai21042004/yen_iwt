@@ -13,8 +13,8 @@ def report(folder):
         try:d=pd.read_csv(f)
         except pd.errors.EmptyDataError:continue
         if d.empty:continue
-        numeric=[c for c in ('psnr','ssim','nc','asr','raw_ber','decoded_ber','exact','extract_ms','embed_ms','metadata_npz_bytes','signed_margin','acceptance_rate','angle_error','local_mse_max','embed_ms_median','extract_ms_median','entropy','gradient_mean','nc_attack','asr_attack') if c in d and pd.api.types.is_numeric_dtype(d[c]) and d[c].notna().any()]
-        groups=[c for c in ('method','n','attack','setting','parameter','value','scenario','search_step','error_count') if c in d]
+        numeric=[c for c in ('psnr','ssim','nc','asr','raw_ber','decoded_ber','exact','extract_ms','embed_ms','metadata_npz_bytes','signed_margin','acceptance_rate','angle_error','local_mse_max','embed_ms_median','extract_ms_median','entropy','gradient_mean','nc_attack','asr_attack','nc_R','nc_G','nc_B','watermark_psnr','watermark_ssim','delta_e00') if c in d and pd.api.types.is_numeric_dtype(d[c]) and d[c].notna().any()]
+        groups=[c for c in ('method','n','payload_rgb_size','attack','setting','parameter','value','scenario','search_step','error_count') if c in d]
         if not numeric:continue
         if groups:
             summary=d.groupby(groups,dropna=False)[numeric].mean().reset_index()

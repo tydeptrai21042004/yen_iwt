@@ -1,3 +1,5 @@
+> Historical revision notes. The current changes superseding this document are described in `REVISION_V4.md`.
+
 # Revision patch — IWT–Schur–SVD + Givens/HMAC/BCH
 
 Apply these files at the root of the existing repository, overwriting matching

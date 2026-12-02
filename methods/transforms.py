@@ -27,12 +27,12 @@ def arn(w,inv=False):
 def rel(a,b):return float(np.linalg.norm(a-b)/max(np.linalg.norm(a),1e-15))
 def nc(a,b):return float(np.sum(a*b)/max(np.linalg.norm(a)*np.linalg.norm(b),1e-15))
 def psnr(a,b):return 10*np.log10(255**2/max(np.mean((a.astype(float)-b.astype(float))**2),1e-15))
-def prep(im,schur=True):
- y,c=color(im);bands=wave(y);D,Q=la.schur(bands[0].astype(float),output='real') if schur else (bands[0].astype(float),np.eye(len(bands[0])));U,s,V=la.svd(D);return y,c,bands,D,Q,U,s,V
+def prep(im,schur=False):
+ y,c=color(im);bands=wave(y);D,Q=la.schur(bands[0].astype(float),output='real') if schur else (bands[0].astype(float),None);U,s,V=la.svd(D);return y,c,bands,D,Q,U,s,V
 def embed(im,w,alpha,p,check=False,arnold=True):
- y,c,bands,D,Q,U,s,V=p;n=len(w);S=np.diag(s);B=S.copy();wa=arn(w) if arnold else w;B[:n,:n]+=alpha*wa;Uw,sw,Vw=la.svd(B);Dp=(U*sw)@V;Lp=Q@Dp@Q.T;k=(Uw,Vw,S[:n,:n].copy(),alpha,n);Lr=np.rint(Lp).astype(np.int64);out=rgb(iw((Lr,*bands[1:])),c);log={}
+ y,c,bands,D,Q,U,s,V=p;n=len(w);S=np.diag(s);B=S.copy();wa=arn(w) if arnold else w;B[:n,:n]+=alpha*wa;Uw,sw,Vw=la.svd(B);Dp=(U*sw)@V;Lp=Dp if Q is None else Q@Dp@Q.T;k=(Uw,Vw,S[:n,:n].copy(),alpha,n);Lr=np.rint(Lp).astype(np.int64);out=rgb(iw((Lr,*bands[1:])),c);log={}
  if check:
-  ideal=(((Uw*sw)@Vw-S)[:n,:n])/alpha;ideal=arn(ideal,True) if arnold else ideal;log=dict(iwt_exact=np.array_equal(iw(bands),y),color_roundtrip_psnr=psnr(im,rgb(y,c)),schur_rel=rel(bands[0],Q@D@Q.T),schur_orth=rel(np.eye(len(Q)),Q.T@Q),svd_rel=rel(D,(U*s)@V),partition_rel=rel(S,np.block([[S[:n,:n],S[:n,n:]],[S[n:,:n],S[n:,n:]]])),arnold_exact=np.array_equal(arn(wa,True) if arnold else wa,w),second_svd_rel=rel(B,(Uw*sw)@Vw),rebuild_spectrum_rel=rel(sw,la.svdvals(Lp)),ideal_w_rel=rel(w,ideal),ll_round_rmse=np.sqrt(np.mean((Lr-Lp)**2)),direct_schur_spectrum_rel=rel(s,la.svdvals(bands[0])))
+  ideal=(((Uw*sw)@Vw-S)[:n,:n])/alpha;ideal=arn(ideal,True) if arnold else ideal;log=dict(iwt_exact=np.array_equal(iw(bands),y),color_roundtrip_psnr=psnr(im,rgb(y,c)),schur_rel=0. if Q is None else rel(bands[0],Q@D@Q.T),schur_orth=0. if Q is None else rel(np.eye(len(Q)),Q.T@Q),svd_rel=rel(D,(U*s)@V),partition_rel=rel(S,np.block([[S[:n,:n],S[:n,n:]],[S[n:,:n],S[n:,n:]]])),arnold_exact=np.array_equal(arn(wa,True) if arnold else wa,w),second_svd_rel=rel(B,(Uw*sw)@Vw),rebuild_spectrum_rel=rel(sw,la.svdvals(Lp)),ideal_w_rel=rel(w,ideal),ll_round_rmse=np.sqrt(np.mean((Lr-Lp)**2)),direct_schur_spectrum_rel=rel(s,la.svdvals(bands[0])))
  return out,k,log
 def extract(im,k,schur=True,arnold=True):
  U,V,S,alpha,n=k;D=wave(color(im)[0])[0].astype(float);s=la.svdvals(D) # orthogonal Schur similarity preserves singular values
