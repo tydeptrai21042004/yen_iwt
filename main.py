@@ -74,7 +74,7 @@ def cached_evaluate(original,cache):
 def run(args):
     from framework.dataset import load,fingerprint,load_color
     from framework.attacks import TRAIN,TEST,ATTACKS
-    from framework.benchmark import params_default,calibrate
+    from framework.benchmark import params_default,calibrate,ABLATIONS
     from framework.reporting import report
     from framework.revision import calibrate_proposal, export_publication
     from experiments import original,diagnostics,color as color_experiment
@@ -100,7 +100,7 @@ def run(args):
     names={e:out/f'{e}_{EXPERIMENTS[e]}' for e in EXPERIMENTS}
     plan=dict(profile=args.profile,sizes=sizes,calibration=config['calibrate'],train=list(train),test=list(test),watermarks=list(wms),color_watermark='watermark_color/logo_img.png',color_sizes=[64,128],attacks=attacks,seed_policy='sha256_case_seed_1234',dataset_sha256=fingerprint(data),algorithm_version=digest([(str(p.relative_to(ROOT)),p.read_text()) for folder in ('methods','framework','experiments') for p in sorted((ROOT/folder).glob('*.py'))]+[('main.py',(ROOT/'main.py').read_text())]),default_parameters={str(n):params_default(n) for n in sizes})
     if args.dry_run:
-        print(json.dumps(dict(plan,experiments=ids,main_rows=len(test)*len(wms)*len(sizes)*len(attacks)*5 if 'E01' in ids else 0,ablation_rows=len(test)*len(wms)*len(sizes)*len(attacks)*16 if 'E02' in ids else 0,color_rows=len(test)*2*5*len(attacks) if 'E21' in ids else 0),indent=2));return
+        print(json.dumps(dict(plan,experiments=ids,main_rows=len(test)*len(wms)*len(sizes)*len(attacks)*5 if 'E01' in ids else 0,ablation_rows=len(test)*len(wms)*len(sizes)*len(attacks)*(1+len(ABLATIONS)) if 'E02' in ids else 0,color_rows=len(test)*2*5*len(attacks) if 'E21' in ids else 0),indent=2));return
     out.mkdir(parents=True,exist_ok=True);manifest=out/'protocol.json'
     if manifest.exists() and json.loads(manifest.read_text())!=plan:raise ValueError('Protocol changed; use a new --out directory')
     atomic_json(manifest,plan)

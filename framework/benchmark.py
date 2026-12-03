@@ -10,9 +10,9 @@ from framework.dataset import load
 from framework.metrics import quality, metrics, payload_metrics, payload_nc
 PAPERS=('liu_tan_2002','ganic_eskicioglu_2005','luo_2021','moulick_2016')
 MAIN=('proposed',*PAPERS)
-ABLATIONS=('docx_unsigned','luo_corrected_adaptation','heuristic_carriers','fixed_margin','no_sync','no_ecc','direct_update','with_schur','no_arnold','no_gap_filter','no_radius_filter','no_content_binding','legacy_margin','hard_bch','original_version')
+ABLATIONS=('docx_unsigned','luo_corrected_adaptation','heuristic_carriers','fixed_margin','no_sync','no_ecc','direct_update','with_schur','no_arnold','no_gap_filter','no_radius_filter','no_content_binding','legacy_margin','hard_bch','original_version','v4_reference','fixed_plane','no_compensation','no_erasure')
 BENCH_KEY=hashlib.sha256(b'public reproducibility key; not a deployment secret').digest()
-CAL_ATTACKS=('jpeg70','jpeg50','gn_0.005','median5','scale0.5','rotation5','hist_eq')
+CAL_ATTACKS=('jpeg70','gn_0.005','gn_0.05','median5','rotation5','hist_eq','brightness0.9','crop20','translate10_0','shear0.10')
 def params_default(n):
  return {'liu_tan_2002':{'ll':ALPHA[n]/2},'ganic_eskicioglu_2005':{'ll':.05,'detail':.005},'luo_2021':{'ll':.05,'detail':.005,'T':.03},'moulick_2016':{'ll':ALPHA[n]},'proposed':{'alpha':ALPHA[n],'cap':.4,'tau':5.,'content_threshold':.12}}
 def candidates(m,n):
@@ -38,22 +38,28 @@ def calibrate(hosts,wms,sizes,outdir,color_payload=False):
    eligible=[x for x in scores if x[1]['feasible']];best=max(eligible,key=lambda x:(x[1]['nc'],x[1]['psnr'])) if eligible else max(scores,key=lambda x:x[1]['psnr'])
    best[1]['selected']=True;best[1]['fallback_infeasible']=not bool(eligible);pd.DataFrame(table).to_csv(outdir/'calibration.csv',index=False);frozen[str(n)][m]=best[0];print('CALIBRATED',m,n,best,flush=True)
  return frozen
-def signature_metrics(im,k,rec,ids,code,cap,tau,angles,reliable=True,exhaustive=False,require_content=True):
- want=expected(k,rec,ids,code,cap,tau,BENCH_KEY);true_bits=np.unpackbits(np.frombuffer(want,dtype=np.uint8));coded=enc(true_bits,code)
- chosen,rows=search(im,ids,code,want,rec,angles,reliable,exhaustive,require_content)
+def signature_metrics(im,k,rec,ids,code,cap,tau,angles,reliable=True,exhaustive=False,require_content=True,return_payload=False,arnold=True,compensation=True,erasure=True):
+ start_verify=time.perf_counter();want=expected(k,rec,ids,code,cap,tau,BENCH_KEY);true_bits=np.unpackbits(np.frombuffer(want,dtype=np.uint8));coded=enc(true_bits,code)
+ chosen,rows=search(im,ids,code,want,rec,angles,reliable,exhaustive,require_content,erasure)
  zero=next(r for r in rows if r['angle']==0);selected=next((r for r in rows if r['ok']),zero);decoded=selected['decoded'];n_decoded=sum(r['decoded'] is not None for r in rows);tag_ok=any(r['tag_ok'] for r in rows)
  distances=[r['content_distance'] for r in rows if r['content_distance'] is not None]
- return dict(asr=int(chosen is not None),raw_ber=float(np.mean((zero['scores']>0)!=coded)),aligned_raw_ber=float(np.mean((selected['scores']>0)!=coded)) if chosen is not None else None,signature_ber=float(np.mean(decoded!=true_bits)) if decoded is not None else None,decode_failure=int(n_decoded==0),decoded_hypotheses=n_decoded,verified_hypotheses=sum(r['ok'] for r in rows),angle=chosen,n_hypotheses=len(rows),available_hypotheses=len(angles),exhaustive_search=bool(exhaustive),tag_match=int(tag_ok),content_distance=min(distances) if distances else None,tag_bits=128,carrier_bits=len(coded),auth_failure_reason='accepted' if chosen is not None else 'content_mismatch' if tag_ok else 'tag_mismatch' if n_decoded else 'decode_failure')
+ result=dict(asr=int(chosen is not None),raw_ber=float(np.mean((zero['scores']>0)!=coded)),aligned_raw_ber=float(np.mean((selected['scores']>0)!=coded)) if chosen is not None else None,signature_ber=float(np.mean(decoded!=true_bits)) if decoded is not None else None,decode_failure=int(n_decoded==0),decoded_hypotheses=n_decoded,verified_hypotheses=sum(r['ok'] for r in rows),angle=chosen,n_hypotheses=len(rows),available_hypotheses=len(angles),exhaustive_search=bool(exhaustive),tag_match=int(tag_ok),content_distance=min(distances) if distances else None,tag_bits=128,carrier_bits=len(coded),auth_failure_reason='accepted' if chosen is not None else 'content_mismatch' if tag_ok else 'tag_mismatch' if n_decoded else 'decode_failure')
+ result['verify_ms']=1000*(time.perf_counter()-start_verify)
+ result['alignment_mode']=selected['alignment'] if chosen is not None else 'rejected'
+ if return_payload:
+  ws=raw_payload(im,k,rec,chosen,aligned=selected['image'],support=selected['mask'] if chosen is not None else None,sync=len(angles)>1 and chosen is None,arnold=arnold,compensation=compensation)
+  return result,ws
+ return result
 def _case(task):
  h,im,wn,wm,n,conf,attacks,methods,outdir=task
  w=np.asarray(wm.resize((n,n),Image.Resampling.BICUBIC),float);rec=f'{h}|{wn}|{n}';color_payload=wn.startswith('rgb_');layout='rgb_packed' if color_payload else 'gray'
  pc=Config(**conf['proposed']);base=k=g=None;base_ms=geom_ms=0.;bound_rec=None
  if any(m not in PAPERS and m!='luo_corrected_adaptation' for m in methods):
   t=time.perf_counter();base,k,_=embed(im,w,pc.alpha,prep(im));base_ms=1000*(time.perf_counter()-t)
-  t=time.perf_counter();g=geometry(base);bound_rec=bind_record(rec,base,pc.content_threshold,layout);geom_ms=1000*(time.perf_counter()-t)
+  t=time.perf_counter();g=geometry(base);bound_rec=bind_record(rec,base,pc.content_threshold,layout,host=im);geom_ms=1000*(time.perf_counter()-t)
  items={};rows=[];local_keys={};local_bases={};diagnostics={}
- if any(m in methods for m in ('proposed','no_sync','hard_bch')):
-  t=time.perf_counter();z,ids=embed_authentication(base,k,BENCH_KEY,bound_rec,pc,prepared_geometry=g);ms=base_ms+geom_ms+1000*(time.perf_counter()-t);items['proposed']=(z,(ids,'bch',pc.cap,pc.tau,bound_rec),ms);items['no_sync']=items['proposed'];items['hard_bch']=items['proposed']
+ if any(m in methods for m in ('proposed','no_sync','hard_bch','no_compensation','no_erasure')):
+  t=time.perf_counter();z,ids=embed_authentication(base,k,BENCH_KEY,bound_rec,pc,prepared_geometry=g);ms=base_ms+geom_ms+1000*(time.perf_counter()-t);items['proposed']=(z,(ids,'bch',pc.cap,pc.tau,bound_rec),ms);items['no_sync']=items['proposed'];items['hard_bch']=items['proposed'];items['no_compensation']=items['proposed'];items['no_erasure']=items['proposed']
  for method in methods:
   t=time.perf_counter()
   if method in PAPERS:
@@ -61,11 +67,12 @@ def _case(task):
   elif method=='docx_unsigned':items[method]=(base,None,base_ms)
   elif method=='luo_corrected_adaptation':
    z,meta=embed_paper(im,w,'luo_2021',conf['luo_2021'],corrected=True);items[method]=(z,meta,1000*(time.perf_counter()-t))
-  elif method in ('heuristic_carriers','fixed_margin','no_ecc','direct_update','no_gap_filter','no_radius_filter','with_schur','no_arnold','no_content_binding','legacy_margin','original_version'):
+  elif method in ('heuristic_carriers','fixed_margin','no_ecc','direct_update','no_gap_filter','no_radius_filter','with_schur','no_arnold','no_content_binding','legacy_margin','original_version','v4_reference','fixed_plane'):
    cap=.4 if method=='original_version' else pc.cap;tau=.03 if method=='fixed_margin' else 40. if method=='original_version' else pc.tau;code='raw' if method=='no_ecc' else 'bch'
    gg,kk=g,k;rr=bound_rec;ms0=base_ms+geom_ms
+   if method=='v4_reference':rr=bind_record(rec,base,pc.content_threshold,layout)
    if method in ('with_schur','no_arnold','original_version'):
-    start=time.perf_counter();bb,kk,_=embed(im,w,ALPHA[n] if method=='original_version' else pc.alpha,prep(im,schur=method in ('with_schur','original_version')),arnold=method!='no_arnold');gg=geometry(bb);rr=bind_record(rec,bb,pc.content_threshold,layout);local_bases[method]=bb;ms0=0.;t=start
+    start=time.perf_counter();bb,kk,_=embed(im,w,ALPHA[n] if method=='original_version' else pc.alpha,prep(im,schur=method in ('with_schur','original_version')),arnold=method!='no_arnold');gg=geometry(bb);rr=bind_record(rec,bb,pc.content_threshold,layout,host=im);local_bases[method]=bb;ms0=0.;t=start
    local_keys[method]=kk
    z,ids,_,_=embed_sig(gg,kk,rr,code,cap,tau,BENCH_KEY,direct_update=method=='direct_update',gap_min=0 if method=='no_gap_filter' else 40,radius_min=0 if method=='no_radius_filter' else .25,selection='legacy' if method=='original_version' else 'stable' if method=='heuristic_carriers' else 'optimal',margin_model='legacy' if method in ('legacy_margin','original_version') else 'gap' if method=='fixed_margin' else 'certified');items[method]=(z,(ids,code,cap,tau,rr),ms0+1000*(time.perf_counter()-t))
  for method in methods:
@@ -88,8 +95,8 @@ def _case(task):
      ws=extract_paper(at,meta);vt=time.perf_counter();ok,ber=verify_paper(at,meta);verify_ms=1000*(time.perf_counter()-vt);extra=dict(asr=ok,signature_ber=ber,tag_bits=8 if method in ('luo_2021','luo_corrected_adaptation') else 0,carrier_bits=8 if method in ('luo_2021','luo_corrected_adaptation') else 0)
     else:
      if method!='docx_unsigned':
-      ids,code,cap,tau,rr=meta;vt=time.perf_counter();extra=signature_metrics(at,kk,rr,ids,code,cap,tau,[0.] if method=='no_sync' else ANGLES,reliable=method not in ('hard_bch','original_version'),require_content=method not in ('no_content_binding','original_version'));verify_ms=1000*(time.perf_counter()-vt)
-      ws=[extract(rot(at,extra['angle']) if extra['angle'] else at,kk,arnold=method!='no_arnold')]
+      ids,code,cap,tau,rr=meta;vt=time.perf_counter();extra,raw=signature_metrics(at,kk,rr,ids,code,cap,tau,[0.] if method=='no_sync' else ANGLES,reliable=method not in ('hard_bch','original_version'),require_content=method not in ('no_content_binding','original_version'),return_payload=True,arnold=method!='no_arnold',compensation=method!='no_compensation',erasure=method not in ('v4_reference','original_version','no_erasure'));verify_ms=extra.pop('verify_ms')
+      ws=[raw]
      else:ws=[extract(at,kk)];extra=dict(asr=None,tag_bits=0,carrier_bits=0)
     extract_ms=1000*(time.perf_counter()-t)
     row=dict(host=h,split='train' if h in TRAIN else 'test',watermark=wn,n=n,method=method,group='paper_comparison' if method in MAIN else 'ablation',attack=a,attack_family=next((g for g,aa in GROUPS.items() if a in aa),'clean'),psnr=pq,ssim=sq,mse=mse,max_pixel_error=maxerr,embed_ms=ms,extract_ms=extract_ms,**payload_metrics(w,ws,color_payload),**extra);row.update(qfields,payload_layout=layout,payload_rgb_size=n//2 if color_payload else None,nominal_payload_bits=(24*(n//2)**2 if color_payload else 8*n*n),status='ok',auth_status='not_applicable' if row.get('asr') is None else 'accepted' if row['asr']==1 else 'rejected',verification_ms=verify_ms,payload_pipeline_ms=max(0.,row['extract_ms']-verify_ms),attack_changed=bool(np.any(at!=z)),attack_psnr=float(psnr(z,at)));row['authorized_nc']=row['nc'] if row.get('asr')==1 else None;rows.append(row)

@@ -14,7 +14,7 @@ def calibrate_proposal(hosts,wms,sizes,out,color_payload=False):
     rows=[];selected={}
     for n in sizes:
         prepared={h:prep(im) for h,im in hosts.items()}; candidates=[]
-        for factor,tau,threshold in ((.25,2.,.12),(.5,2.,.12),(.75,2.,.12),(1.,2.,.12),(.5,5.,.12),(.75,5.,.12),(1.,5.,.12),(1.5,5.,.12),(.75,10.,.12),(1.,10.,.12),(.75,5.,.08),(.75,5.,.16)):
+        for factor,tau,threshold in ((.25,2.,.12),(.5,2.,.12),(.75,2.,.12),(1.,2.,.12),(.5,5.,.12),(.75,5.,.12),(1.,5.,.12),(1.5,5.,.12),(.5,10.,.12),(.75,10.,.12),(1.,10.,.12),(.75,5.,.08),(.75,5.,.16)):
             p=dict(alpha=ALPHA[n]*factor,cap=.4,tau=tau,content_threshold=threshold); vals=[];errors=0
             for h,im in hosts.items():
                 for wn,wm in wms.items():
@@ -23,17 +23,17 @@ def calibrate_proposal(hosts,wms,sizes,out,color_payload=False):
                         z,m,_,_=embed_image(im,w,BENCH_KEY,rec,Config(**p),prepared[h],layout='rgb_packed' if color_payload else 'gray',check=False);pq,sq=quality(im,z);k,ids=m['k'],m['ids'];rec=m['record']
                         clean=signature_metrics(z,k,rec,ids,'bch',p['cap'],tau,ANGLES)['asr'];scores=[]
                         for a in CAL_ATTACKS:
-                            at=distort(z,a,case_seed(h,wn,n,a));r=signature_metrics(at,k,rec,ids,'bch',p['cap'],tau,ANGLES)
-                            v=payload_nc(w,[extract(rot(at,r['angle']) if r['angle'] else at,k)],color_payload);scores.append((v,r['asr'],int(v>=.85 and r['asr']==1)))
+                            at=distort(z,a,case_seed(h,wn,n,a));r,raw=signature_metrics(at,k,rec,ids,'bch',p['cap'],tau,ANGLES,return_payload=True)
+                            v=payload_nc(w,[raw],color_payload);scores.append((v,r['asr'],int(v>=.85 and r['asr']==1)))
                         vals.append((pq,sq,clean,*np.mean(scores,axis=0)))
                     except (ValueError,ArithmeticError):errors+=1
             v=np.mean(vals,axis=0) if vals else [np.nan]*6
-            row=dict(n=n,method='proposed',params=json.dumps(p,sort_keys=True),psnr=v[0],ssim=v[1],clean_asr=v[2],nc=v[3],asr=v[4],jsr=v[5],errors=errors,n_valid=len(vals),n_expected=len(hosts)*len(wms),feasible=errors==0 and v[0]>=45 and v[1]>=.98 ,clean_auth_feasible=bool(v[2]==1),selected=False)
+            row=dict(n=n,method='proposed',params=json.dumps(p,sort_keys=True),psnr=v[0],ssim=v[1],clean_asr=v[2],nc=v[3],asr=v[4],jsr=v[5],errors=errors,n_valid=len(vals),n_expected=len(hosts)*len(wms),feasible=errors==0 and v[0]>=45 and v[1]>=.98 and v[2]==1,clean_auth_feasible=bool(v[2]==1),selected=False)
             rows.append(row);candidates.append((p,row));atomic_csv(out/'proposal_calibration.csv',rows)
         valid=[x for x in candidates if x[1]['errors']==0 and x[1]['n_valid']==x[1]['n_expected']]
         if not valid:raise RuntimeError(f'No complete proposal calibration candidate for {n}')
         feasible=[x for x in valid if x[1]['feasible']]
-        best=max(feasible or valid,key=lambda x:(x[1]['nc'],x[1]['clean_asr'],x[1]['jsr'],x[1]['psnr']) if feasible else (min(x[1]['psnr'],45),x[1]['clean_asr'],x[1]['nc']))
+        best=max(feasible or valid,key=lambda x:(x[1]['jsr'],x[1]['asr'],x[1]['nc'],x[1]['psnr']) if feasible else (min(x[1]['psnr'],45),x[1]['clean_asr'],x[1]['nc']))
         selected[str(n)]=best[0];best[1]['selected']=True;best[1]['fallback_infeasible']=not bool(feasible);atomic_csv(out/'proposal_calibration.csv',rows)
         print('PROPOSAL LOCKED',n,best,flush=True)
     return selected

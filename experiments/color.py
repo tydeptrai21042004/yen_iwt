@@ -6,6 +6,8 @@ import numpy as np
 import pandas as pd
 from PIL import Image
 from methods.color_payload import pack_rgb,unpack_rgb,resize_rgb
+from methods.adaptive import carrier_indices
+from framework.benchmark import signature_metrics
 from framework.benchmark import (MAIN,BENCH_KEY,Config,params_default,calibrate,case,embed_image,authenticate,extract,rot,distort,case_seed,save_meta)
 from framework.revision import calibrate_proposal
 from framework.metrics import payload_metrics
@@ -63,14 +65,14 @@ def run(train,test,logo,out,attacks,workers,calibration,smoke=False):
                 z,meta,_,_=embed_image(im,w,BENCH_KEY,f'{h}|rgb_logo_img|{2*n}',c,layout='rgb_packed',check=False)
                 other=next((v for name,v in test.items() if name!=h),im)
                 transplant=other.copy()
-                for i in meta['ids']:
+                for i in carrier_indices(meta['ids']):
                     y,x=divmod(int(i),32);transplant[16*y:16*y+16,16*x:16*x+16]=z[16*y:16*y+16,16*x:16*x+16]
                 for label,img in [('genuine',z),('unwatermarked',im),('unrelated_host',other),('carrier_transplant',transplant)]:
-                    ok,angle,_=authenticate(img,meta,BENCH_KEY);pred=extract(rot(img,angle) if angle else img,meta['k']);negatives.append(dict(host=h,payload_rgb_size=n,scenario=label,accepted=int(ok),**payload_metrics(w,[pred],True)))
+                    c=meta['conf'];r,pred=signature_metrics(img,meta['k'],meta['record'],meta['ids'],c.code,c.cap,c.tau,[0.] if label=='unwatermarked' else np.arange(-5,5.01,.5).tolist(),return_payload=True);ok=bool(r['asr']);negatives.append(dict(host=h,payload_rgb_size=n,scenario=label,accepted=int(ok),**payload_metrics(w,[pred],True)))
                 if idx<2:
                     folder=visuals/f'{h}_{n}';folder.mkdir(exist_ok=True)
                     Image.fromarray(np.uint8(unpack_rgb(w))).save(folder/'watermark.png');Image.fromarray(z).save(folder/'watermarked.png');Image.fromarray(im).save(folder/'host.png');save_meta(folder/'metadata.npz',meta)
                     for a in [a for a in ('clean','jpeg70','median5','rotation5','crop20') if a in attacks]:
-                        at=distort(z,a,case_seed(h,'rgb_logo_img',2*n,a));ok,angle,_=authenticate(at,meta,BENCH_KEY);pred=unpack_rgb(extract(rot(at,angle) if angle else at,meta['k']));Image.fromarray(np.uint8(np.clip(np.rint(pred),0,255))).save(folder/f'{a}_diagnostic_recovery_{"accepted" if ok else "rejected"}.png')
+                        at=distort(z,a,case_seed(h,'rgb_logo_img',2*n,a));c=meta['conf'];r,raw=signature_metrics(at,meta['k'],meta['record'],meta['ids'],c.code,c.cap,c.tau,np.arange(-5,5.01,.5).tolist(),return_payload=True);ok=bool(r['asr']);pred=unpack_rgb(raw);Image.fromarray(np.uint8(np.clip(np.rint(pred),0,255))).save(folder/f'{a}_diagnostic_recovery_{"accepted" if ok else "rejected"}.png')
             except Exception as e:negatives.append(dict(host=h,payload_rgb_size=n,scenario='embedding_failure',error=f'{type(e).__name__}: {e}'))
     atomic_csv(out/'color_negative_controls.csv',negatives)

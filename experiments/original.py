@@ -25,7 +25,7 @@ def evaluate(im,w,h,wn,n,method,p,attacks=DIAGNOSTIC,prepared=None):
  for a in attacks:
   at=distort(z,a,case_seed(h,wn,n,a));t=time.perf_counter()
   if method=='proposed':
-   auth=signature_metrics(at,k,rec,ids,pc.code,pc.cap,pc.tau,ANGLES);angle=auth['angle'];ws=[extract(rot(at,angle) if angle else at,k)]
+   auth,raw=signature_metrics(at,k,rec,ids,pc.code,pc.cap,pc.tau,ANGLES,return_payload=True);ws=[raw]
   else:
    ws=extract_paper(at,meta);ok,ber=verify_paper(at,meta);auth=dict(asr=ok,signature_ber=ber)
   rows.append(dict(row,attack=a,extract_ms=1000*(time.perf_counter()-t),**metrics(w,ws),**auth))
@@ -110,7 +110,7 @@ def run_security(hosts,wms,conf,out,smoke=False):
    try:z,m,_,_=embed_image(im,wm_array(wm,n),BENCH_KEY,f'{h}|{wn}|{n}',p);cases.append((h,wn,im,z,m))
    except ValueError as e:rows.append(dict(host=h,watermark=wn,scenario='embedding_failure',error=str(e)))
  def trial(h,wn,scenario,z,m,key,positive,other=None):
-  ok,angle,_=authenticate(z,m,key);rows.append(dict(host=h,watermark=wn,scenario=scenario,positive=int(positive),accepted=int(ok),angle=angle,other=other,content_distance=content_distance(rot(z,angle) if angle else z,m['record']),diagnostic_nc=nc(wm_array(wms[wn],n),extract(rot(z,angle) if angle else z,m['k']))))
+  ok,angle,_=authenticate(z,m,key);rows.append(dict(host=h,watermark=wn,scenario=scenario,positive=int(positive),accepted=int(ok),angle=angle,other=other,content_distance=content_distance(rot(z,angle) if angle else z,m['record']),diagnostic_nc=nc(wm_array(wms[wn],n),raw_payload(z,m['k'],m['record'],angle,sync=angle is None))))
  for h,wn,im,z,m in cases:
   trial(h,wn,'genuine',z,m,BENCH_KEY,True)
   trial(h,wn,'unwatermarked',im,m,BENCH_KEY,False)
@@ -134,7 +134,7 @@ def run_security(hosts,wms,conf,out,smoke=False):
    other_case=next(q for q in cases if (q[0],q[1])!=(h,wn));other_image=other_case[3]
    collage=z.copy();collage[:256]=other_image[:256];trial(h,wn,'collage_half',collage,m,BENCH_KEY,False)
    transplant=other_image.copy()
-   for i in m['ids']:
+   for i in carrier_indices(m['ids']):
     y,x=divmod(int(i),32);transplant[16*y:16*y+16,16*x:16*x+16]=z[16*y:16*y+16,16*x:16*x+16]
    trial(h,wn,'carrier_transplant',transplant,m,BENCH_KEY,False)
   for hh,ww,ii,zz,mm in cases:
