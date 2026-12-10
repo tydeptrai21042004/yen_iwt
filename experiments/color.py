@@ -10,6 +10,7 @@ from methods.adaptive import carrier_indices
 from framework.benchmark import signature_metrics
 from framework.benchmark import (MAIN,BENCH_KEY,Config,params_default,calibrate,case,embed_image,authenticate,extract,rot,distort,case_seed,save_meta)
 from framework.revision import calibrate_proposal
+from framework.hess_benchmark import calibrate_hess
 from framework.metrics import payload_metrics
 from framework.storage import atomic_csv,atomic_json
 
@@ -26,9 +27,10 @@ def run(train,test,logo,out,attacks,workers,calibration,smoke=False):
             if not lock.exists():
                 cc=calibrate(train,wms,[packed_n],sub,color_payload=True)
                 cc[str(packed_n)]['proposed']=calibrate_proposal(train,wms,[packed_n],sub,color_payload=True)[str(packed_n)]
+                cc[str(packed_n)]['proposed_hess']=calibrate_hess(train,wms,[packed_n],sub,color_payload=True)[str(packed_n)]
                 atomic_json(lock,cc[str(packed_n)])
             conf[str(n)]=json.loads(lock.read_text())
-            for file in ('calibration.csv','proposal_calibration.csv'):
+            for file in ('calibration.csv','proposal_calibration.csv','hess_calibration.csv'):
                 f=pd.read_csv(sub/file);f=f[f.selected.astype(str).str.lower()=='true'];f['payload_rgb_size']=n;flags.extend(f.to_dict('records'))
         else:conf[str(n)]=params_default(packed_n)
         for h,im in test.items():
@@ -46,14 +48,14 @@ def run(train,test,logo,out,attacks,workers,calibration,smoke=False):
     d['payload_rgb_size']=d.n//2;d['nominal_payload_bits']=24*d.payload_rgb_size**2
     feasibility={(f['payload_rgb_size'],f['method']):bool(f['feasible']) for f in flags}
     d['calibration_feasible']=[feasibility.get((n,m)) for n,m in zip(d.payload_rgb_size,d.method)]
-    d['joint_success_85']=np.where(d.method.isin(['proposed','luo_2021']),((d.asr==1)&(d.nc>=.85)).astype(float),np.nan)
+    d['joint_success_85']=np.where(d.method.isin(['proposed','proposed_hess','luo_2021']),((d.asr==1)&(d.authorized_nc>=.85)).astype(float),np.nan)
     atomic_csv(out/'color_trials.csv',d)
     rows=[]
     for (n,m,a),g in d.groupby(['payload_rgb_size','method','attack']):
         row=dict(payload_rgb_size=n,method=m,attack=a,planned=len(g),successful=int((g.status=='ok').sum()),error_count=int((g.status!='ok').sum()))
         for k in ('psnr','ssim','nc','nc_clipped','nc_R','nc_G','nc_B','watermark_psnr','watermark_ssim','mae','delta_e00','asr','joint_success_85','embed_ms','extract_ms','metadata_array_bytes','content_record_bytes'):
             row[k]=g[k].mean() if k in g else np.nan
-        if m in ('proposed','luo_2021'):row['asr_overall']=float((g.asr==1).sum()/len(g))
+        if m in ('proposed','proposed_hess','luo_2021'):row['asr_overall']=float((g.asr==1).sum()/len(g))
         rows.append(row)
     atomic_csv(out/'color_summary.csv',rows)
     # Negative controls and qualitative examples (unconditional recovery is explicitly diagnostic).

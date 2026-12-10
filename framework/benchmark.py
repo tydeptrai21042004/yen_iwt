@@ -9,12 +9,14 @@ import pandas as pd
 from framework.dataset import load
 from framework.metrics import quality, metrics, payload_metrics, payload_nc
 PAPERS=('liu_tan_2002','ganic_eskicioglu_2005','luo_2021','moulick_2016')
-MAIN=('proposed',*PAPERS)
+from methods.proposed_hess import METHOD as HESS_METHOD, VARIANTS as HESS_VARIANTS, default_config as hess_default_config
+from dataclasses import asdict
+MAIN=('proposed',HESS_METHOD,*PAPERS)
 ABLATIONS=('docx_unsigned','luo_corrected_adaptation','heuristic_carriers','fixed_margin','no_sync','no_ecc','direct_update','with_schur','no_arnold','no_gap_filter','no_radius_filter','no_content_binding','legacy_margin','hard_bch','original_version','v4_reference','fixed_plane','no_compensation','no_erasure')
 BENCH_KEY=hashlib.sha256(b'public reproducibility key; not a deployment secret').digest()
 CAL_ATTACKS=('jpeg70','gn_0.005','gn_0.05','median5','rotation5','hist_eq','brightness0.9','crop20','translate10_0','shear0.10')
 def params_default(n):
- return {'liu_tan_2002':{'ll':ALPHA[n]/2},'ganic_eskicioglu_2005':{'ll':.05,'detail':.005},'luo_2021':{'ll':.05,'detail':.005,'T':.03},'moulick_2016':{'ll':ALPHA[n]},'proposed':{'alpha':ALPHA[n],'cap':.4,'tau':5.,'content_threshold':.12}}
+ return {'liu_tan_2002':{'ll':ALPHA[n]/2},'ganic_eskicioglu_2005':{'ll':.05,'detail':.005},'luo_2021':{'ll':.05,'detail':.005,'T':.03},'moulick_2016':{'ll':ALPHA[n]},'proposed':{'alpha':ALPHA[n],'cap':.4,'tau':5.,'content_threshold':.12},HESS_METHOD:asdict(hess_default_config(n))}
 def candidates(m,n):
  if m in ('liu_tan_2002','moulick_2016'):return [{'ll':a} for a in (.005,.01,.02,.03,.05,.08,.12,.2)]
  if m=='ganic_eskicioglu_2005':return [{'ll':.05*f,'detail':.005*f} for f in (.25,.5,1,2,4)]
@@ -104,7 +106,7 @@ def _case(task):
     rows.append(dict(host=h,split='train' if h in TRAIN else 'test',watermark=wn,n=n,method=method,group='paper_comparison' if method in MAIN else 'ablation',attack=a,attack_family=next((g for g,aa in GROUPS.items() if a in aa),'clean'),psnr=pq,ssim=sq,mse=mse,embed_ms=ms,**qfields,status='execution_error',auth_status='execution_error',error=f'{type(e).__name__}: {e}',asr=np.nan,nc=np.nan,extract_ms=np.nan,nc_clipped=np.nan,ber_threshold=np.nan,mae=np.nan,rmse=np.nan))
   print(h,wn,n,method,'done',flush=True)
  path=outdir/'cases'/f'{h}__{wn}__{n}.csv';tmp=path.with_suffix('.tmp');pd.DataFrame(rows).to_csv(tmp,index=False);tmp.replace(path);return len(rows)
-def case(task):
+def _legacy_case(task):
  from tempfile import TemporaryDirectory
  h,im,wn,wm,n,conf,attacks,methods,outdir=task
  try:return _case(task)
@@ -119,6 +121,27 @@ def case(task):
   except Exception as e:
    frames.append(pd.DataFrame([dict(host=h,split='train' if h in TRAIN else 'test',watermark=wn,n=n,method=method,group='paper_comparison' if method in MAIN else 'ablation',attack=a,attack_family=next((g for g,aa in GROUPS.items() if a in aa),'clean'),status='method_error',auth_status='method_error',error=f'{type(e).__name__}: {e}',asr=np.nan,nc=np.nan,psnr=np.nan,ssim=np.nan,embed_ms=np.nan,extract_ms=np.nan,nc_clipped=np.nan,ber_threshold=np.nan,mae=np.nan,rmse=np.nan) for a in attacks]))
  d=pd.concat(frames,ignore_index=True);path=outdir/'cases'/f'{h}__{wn}__{n}.csv';tmp=path.with_suffix('.tmp');d.to_csv(tmp,index=False);tmp.replace(path);return len(d)
+def case(task):
+    h,im,wn,wm,n,conf,attacks,methods,outdir=task
+    new=[m for m in methods if m in (HESS_METHOD,*HESS_VARIANTS)]
+    if not new:return _legacy_case(task)
+    from framework.hess_benchmark import evaluate_rows
+    from tempfile import TemporaryDirectory
+    from framework.storage import atomic_csv
+    legacy=[m for m in methods if m not in new];frames=[]
+    if legacy:
+        with TemporaryDirectory(dir=outdir) as tmp:
+            root=Path(tmp);(root/'cases').mkdir()
+            _legacy_case((h,im,wn,wm,n,conf,attacks,legacy,root))
+            frames.append(pd.read_csv(root/'cases'/f'{h}__{wn}__{n}.csv'))
+    w=np.asarray(wm.resize((n,n),Image.Resampling.BICUBIC),float)
+    for m in new:
+        frames.append(pd.DataFrame(evaluate_rows(im,w,h,wn,n,m,conf.get(HESS_METHOD,asdict(hess_default_config(n))),attacks)))
+    d=pd.concat(frames,ignore_index=True)
+    from framework.attacks import spatial_family
+    d['attack_family']=d.attack.map(spatial_family)
+    atomic_csv(outdir/'cases'/f'{h}__{wn}__{n}.csv',d);return len(d)
+
 def summarize(outdir):
  fs=sorted((outdir/'cases').glob('*.csv'))
  if not fs:return
@@ -140,6 +163,8 @@ def main():
   from framework.revision import calibrate_proposal
   conf=calibrate(train,wms,sizes,out)
   for size,p in calibrate_proposal(train,wms,sizes,out).items():conf[size]['proposed']=p
+  from framework.hess_benchmark import calibrate_hess
+  for size,p in calibrate_hess(train,wms,sizes,out).items():conf[size][HESS_METHOD]=p
  else:conf=json.loads(Path(a.config).read_text()) if a.config else {str(n):params_default(n) for n in sizes}
  if a.phase=='calibrate':
   (out/'locked_config.json').write_text(json.dumps(conf,indent=2));return

@@ -74,7 +74,10 @@ def cached_evaluate(original,cache):
 def run(args):
     from framework.dataset import load,fingerprint,load_color
     from framework.attacks import TRAIN,TEST,ATTACKS
-    from framework.benchmark import params_default,calibrate,ABLATIONS
+    from framework.benchmark import params_default,calibrate,ABLATIONS,MAIN
+    from framework.hess_benchmark import calibrate_hess,run_cropping
+    from framework.attacks import SPATIAL_CROPS
+    from methods.proposed_hess import VARIANTS as HESS_VARIANTS
     from framework.reporting import report
     from framework.revision import calibrate_proposal, export_publication
     from experiments import original,diagnostics,color as color_experiment
@@ -98,9 +101,9 @@ def run(args):
     logo=load_color(data) if 'E21' in ids else None
     attacks=['clean','jpeg70','jp2_7','rotation5','gn_0.05'] if smoke else ATTACKS
     names={e:out/f'{e}_{EXPERIMENTS[e]}' for e in EXPERIMENTS}
-    plan=dict(profile=args.profile,sizes=sizes,calibration=config['calibrate'],train=list(train),test=list(test),watermarks=list(wms),color_watermark='watermark_color/logo_img.png',color_sizes=[64,128],attacks=attacks,seed_policy='sha256_case_seed_1234',dataset_sha256=fingerprint(data),algorithm_version=digest([(str(p.relative_to(ROOT)),p.read_text()) for folder in ('methods','framework','experiments') for p in sorted((ROOT/folder).glob('*.py'))]+[('main.py',(ROOT/'main.py').read_text())]),default_parameters={str(n):params_default(n) for n in sizes})
+    plan=dict(profile=args.profile,sizes=sizes,calibration=config['calibrate'],train=list(train),test=list(test),watermarks=list(wms),color_watermark='watermark_color/logo_img.png',color_sizes=[64,128],attacks=attacks,spatial_crop_attacks=SPATIAL_CROPS,seed_policy='sha256_case_seed_1234',dataset_sha256=fingerprint(data),algorithm_version=digest([(str(p.relative_to(ROOT)),p.read_text()) for folder in ('methods','framework','experiments') for p in sorted((ROOT/folder).glob('*.py'))]+[('main.py',(ROOT/'main.py').read_text())]),default_parameters={str(n):params_default(n) for n in sizes})
     if args.dry_run:
-        print(json.dumps(dict(plan,experiments=ids,main_rows=len(test)*len(wms)*len(sizes)*len(attacks)*5 if 'E01' in ids else 0,ablation_rows=len(test)*len(wms)*len(sizes)*len(attacks)*(1+len(ABLATIONS)) if 'E02' in ids else 0,color_rows=len(test)*2*5*len(attacks) if 'E21' in ids else 0),indent=2));return
+        print(json.dumps(dict(plan,experiments=ids,main_rows=len(test)*len(wms)*len(sizes)*len(attacks)*len(MAIN) if 'E01' in ids else 0,ablation_rows=len(test)*len(wms)*len(sizes)*len(attacks)*(1+len(ABLATIONS)) if 'E02' in ids else 0,color_rows=len(test)*2*len(MAIN)*len(attacks) if 'E21' in ids else 0,crop_rows=len(test)*len(wms)*len(sizes)*(6 if smoke else 1+len(SPATIAL_CROPS))*(len(MAIN)+len(HESS_VARIANTS)) if 'E22' in ids else 0),indent=2));return
     out.mkdir(parents=True,exist_ok=True);manifest=out/'protocol.json'
     if manifest.exists() and json.loads(manifest.read_text())!=plan:raise ValueError('Protocol changed; use a new --out directory')
     atomic_json(manifest,plan)
@@ -111,12 +114,12 @@ def run(args):
     atomic_json(out/'environment.json',dict(python=sys.version,platform=platform.platform(),libraries=libs,workers=workers))
     conf={};cal=out/'calibration';cal.mkdir(exist_ok=True)
     # Only baseline comparisons need expensive calibration; all others retain default proposal parameters.
-    need_calibration=config['calibrate'] and any(e in ids for e in ('E01','E02','E05'))
+    need_calibration=config['calibrate'] and any(e in ids for e in ('E01','E02','E05','E22'))
     for n in sizes:
         p=cal/f'locked_{n}.json'
         if need_calibration:
             if not p.exists():
-                sub=cal/str(n);sub.mkdir(exist_ok=True);locked=calibrate(train,wms,[n],sub);locked[str(n)]['proposed']=calibrate_proposal(train,wms,[n],sub)[str(n)];atomic_json(p,locked)
+                sub=cal/str(n);sub.mkdir(exist_ok=True);locked=calibrate(train,wms,[n],sub);locked[str(n)]['proposed']=calibrate_proposal(train,wms,[n],sub)[str(n)];locked[str(n)]['proposed_hess']=calibrate_hess(train,wms,[n],sub)[str(n)];atomic_json(p,locked)
             conf.update(json.loads(p.read_text()))
         else:conf[str(n)]=params_default(n)
     atomic_json(out/'locked_config.json',conf)
@@ -133,7 +136,7 @@ def run(args):
     initial_eval=original.evaluate
     for eid in ids:
         folder=names[eid];folder.mkdir(exist_ok=True);done=folder/'completed.json';t=time.perf_counter()
-        stage_conf=digest(dict(color_sizes=[64,128],calibrate=config['calibrate'],algorithm=plan['algorithm_version']) if eid=='E21' else conf if eid in ('E01','E02','E05','E08','E09','E14') else {n:c['proposed'] for n,c in conf.items()})
+        stage_conf=digest(dict(color_sizes=[64,128],calibrate=config['calibrate'],algorithm=plan['algorithm_version']) if eid=='E21' else conf if eid in ('E01','E02','E05','E08','E09','E14','E22') else {n:c['proposed'] for n,c in conf.items()})
         if done.exists():
             if json.loads(done.read_text())['config_sha256']!=stage_conf:raise ValueError(f'{eid}: locked configuration changed; use new --out')
             print(eid,'already complete',flush=True);continue
@@ -144,6 +147,7 @@ def run(args):
         print('START',eid,EXPERIMENTS[eid],flush=True)
         original.evaluate=cached_evaluate(initial_eval,folder/'cache')
         if eid in ('E01','E02'):benchmark(eid,test,wms,sizes,conf,folder,attacks,workers)
+        elif eid=='E22':run_cropping(test,wms,sizes,conf,folder,workers,smoke)
         elif eid=='E21':color_experiment.run(train,test,logo,folder,attacks,workers,config['calibrate'],smoke)
         elif eid=='E04':original.run_hyper(train,wms,sizes,conf,folder,smoke)
         elif eid=='E05':original.run_pareto(train,test,wms,sizes,conf,folder,smoke)
@@ -171,7 +175,7 @@ def run(args):
                 df=pd.read_csv(file)
                 if 'error' in df:failures+=int(df['error'].notna().sum())
             except pd.errors.EmptyDataError:pass
-        if eid in ('E01','E02','E21'):
+        if eid in ('E01','E02','E21','E22'):
             df=pd.read_csv(folder/('color_trials.csv' if eid=='E21' else 'all_results.csv'));failures+=int((df.status!='ok').sum()) if eid=='E21' else 0
             if eid!='E21':failures=int((df.status!='ok').sum())
         atomic_json(done,dict(config_sha256=stage_conf,elapsed_seconds=time.perf_counter()-t,error_rows=failures,status='completed_with_failures' if failures else 'completed'))
@@ -189,7 +193,8 @@ def main():
         return
     if a.validate:
         import subprocess
-        subprocess.run([sys.executable,'-m','tests.validate','--data',a.data],cwd=ROOT,check=True);return
+        subprocess.run([sys.executable,'-m','tests.validate','--data',a.data],cwd=ROOT,check=True)
+        subprocess.run([sys.executable,'-m','tests.validate_hess','--data',a.data],cwd=ROOT,check=True);return
     run(a)
     if not (a.dry_run or a.plot_only or a.no_zip):
         out=Path(a.out or ROOT/'results'/a.profile).resolve();print('Results:',shutil.make_archive(str(out)+'_results','zip',out/'publication'))

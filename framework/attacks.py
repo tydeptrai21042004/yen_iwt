@@ -31,6 +31,16 @@ GROUPS={
 }
 ATTACKS=['clean']+[a for g in GROUPS.values() for a in g]
 assert len(ATTACKS)==61 and len(set(ATTACKS))==61
+# E22 only: old attack registry is intentionally unchanged.
+CROP_POSITIONS=('tl','tr','bl','br','center')
+CROP_LEVELS=(10,20,25,30,50)
+SPATIAL_CROPS=[f'{mode}_{pos}_{p}' for mode in ('cornerloss','windowcrop') for pos in CROP_POSITIONS for p in CROP_LEVELS]
+
+def spatial_family(name):
+    if name.startswith('cornerloss_'):return 'Spatial deletion (fixed canvas)'
+    if name.startswith('windowcrop_'):return 'Anchored crop and resize'
+    return next((g for g,aa in GROUPS.items() if name in aa),'clean')
+
 TRAIN={'fruits','NB0001','NB0025','NB0196','NB0215','NB0232','NB0688','NB1353','seaport'}
 TEST={'airplane','athens','baboon','butfly','Girl','house','lenna','manhatan','milkdrop','pepper','safari','sailboat','tiffany'}
 def distort(a,name,seed=1234):
@@ -38,6 +48,17 @@ def distort(a,name,seed=1234):
   for i,part in enumerate(name.split('+')):a=distort(a,part,seed+i)
   return a
  if name=='clean':return a.copy()
+ if name in SPATIAL_CROPS:
+  mode,pos,p=name.split('_');h,w=a.shape[:2];f=np.sqrt(int(p)/100 if mode=='cornerloss' else 1-int(p)/100)
+  hh,ww=round(h*f),round(w*f)
+  y=0 if pos[0]=='t' else h-hh if pos[0]=='b' else (h-hh)//2
+  x=0 if pos=='tl' or pos=='bl' else w-ww if pos=='tr' or pos=='br' else (w-ww)//2
+  if mode=='cornerloss':
+   z=a.copy();z[y:y+hh,x:x+ww]=0;return z
+  # The named corner is the side from which pixels are removed; keep the opposite corner.
+  if pos!='center':y=h-hh-y;x=w-ww-x
+  return np.asarray(Image.fromarray(a[y:y+hh,x:x+ww]).resize((w,h),Image.Resampling.BICUBIC))
+
  im=Image.fromarray(a); rng=np.random.default_rng(seed); R=Image.Resampling; h,w=a.shape[:2]
  if name.startswith(('jpeg','jp2_','webp')):
   f=io.BytesIO()

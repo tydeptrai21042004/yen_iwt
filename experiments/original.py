@@ -11,6 +11,9 @@ TARGETS=(40,45,50)
 def wm_array(wm,n):return np.asarray(wm.resize((n,n),Image.Resampling.BICUBIC),float)
 def metadata_bytes(k):return sum(x.nbytes for x in k if isinstance(x,np.ndarray))
 def evaluate(im,w,h,wn,n,method,p,attacks=DIAGNOSTIC,prepared=None):
+ if method==HESS_METHOD:
+  from framework.hess_benchmark import evaluate_rows
+  return evaluate_rows(im,w,h,wn,n,method,p,attacks)
  rec=f'{h}|{wn}|{n}';t=time.perf_counter();row={}
  if method=='proposed':
   pc=Config(**p);diag={}
@@ -68,7 +71,7 @@ def run_math(hosts,wms,sizes,conf,out):
  print('math complete',len(rows),flush=True)
 
 def strength_candidates(method,n,p):
- key='alpha' if method=='proposed' else 'll'
+ key='alpha' if method in ('proposed',HESS_METHOD) else 'll'
  for f in (.125,.25,.5,.75,1.,1.5,2.,3.,4.,6.,8.):
   q=dict(p);q[key]*=f
   if 'detail' in q:q['detail']*=f
@@ -79,14 +82,16 @@ def run_pareto(train,test,wms,sizes,conf,out,smoke=False):
  cal=[];rows=[];selected=[]
  for n in sizes:
   for method in MAIN:
-   p=conf[str(n)][method];cache={h:(prep(im) if method=='proposed' else prepare(im,method)) for h,im in train.items()}
+   p=conf[str(n)][method];cache={h:(prep(im) if method=='proposed' else None if method==HESS_METHOD else prepare(im,method)) for h,im in train.items()}
    cand=list(strength_candidates(method,n,p));cand=cand[3:5] if smoke else cand
    for f,q in cand:
     vals=[]
     for h,im in train.items():
      for wn,wm in wms.items():
       w=wm_array(wm,n)
-      try:rr=evaluate(im,w,h,wn,n,method,q,('clean',),cache[h]);vals.append(rr[0]['psnr'])
+      try:
+       rr=evaluate(im,w,h,wn,n,method,q,('clean',),cache[h])
+       if rr[0].get('status','ok')=='ok' and np.isfinite(rr[0]['psnr']):vals.append(rr[0]['psnr'])
       except ValueError:pass
     cal.append(dict(n=n,method=method,factor=f,params=json.dumps(q),mean_psnr=np.mean(vals) if vals else np.nan,n_valid=len(vals),n_expected=len(train)*len(wms)))
    ok=[r for r in cal if r['n']==n and r['method']==method and r['n_valid']==r['n_expected']]
@@ -151,14 +156,17 @@ def run_stats(source,out):
  for split,ds in d.groupby('split'):
   pivot=ds.groupby(['host','method']).nc.mean().unstack()
   for m in pivot:
-   a=pivot[m].dropna().to_numpy();boot=rng.choice(a,(2000,len(a)),replace=True).mean(axis=1);rows.append(dict(split=split,method=m,hosts=len(a),mean=a.mean(),std=a.std(ddof=1) if len(a)>1 else np.nan,median=np.median(a),worst=a.min(),ci95_low=np.quantile(boot,.025),ci95_high=np.quantile(boot,.975)))
-  if 'proposed' not in pivot:continue
-  pp=[]
-  for m in pivot.columns.difference(['proposed']):
-   v=(pivot.proposed-pivot[m]).dropna().to_numpy();pv=wilcoxon(v).pvalue if len(v) and np.any(v!=0) else 1.;pp.append(dict(split=split,baseline=m,hosts=len(v),mean_difference=np.mean(v),wins=int((v>1e-9).sum()),ties=int((abs(v)<=1e-9).sum()),losses=int((v< -1e-9).sum()),p_value=pv))
-  running=0
-  for j,r in enumerate(sorted(pp,key=lambda r:r['p_value'])):
-   running=max(running,min(1.,(len(pp)-j)*r['p_value']));r['holm_p']=running;pairs.append(r)
+   a=pivot[m].dropna().to_numpy()
+   if not len(a):continue
+   boot=rng.choice(a,(2000,len(a)),replace=True).mean(axis=1);rows.append(dict(split=split,method=m,hosts=len(a),mean=a.mean(),std=a.std(ddof=1) if len(a)>1 else np.nan,median=np.median(a),worst=a.min(),ci95_low=np.quantile(boot,.025),ci95_high=np.quantile(boot,.975)))
+  for reference_method in ('proposed',HESS_METHOD):
+   if reference_method not in pivot:continue
+   pp=[]
+   for m in pivot.columns.difference([reference_method]):
+    v=(pivot[reference_method]-pivot[m]).dropna().to_numpy();pv=wilcoxon(v).pvalue if len(v) and np.any(v!=0) else 1.;pp.append(dict(split=split,reference_method=reference_method,baseline=m,hosts=len(v),mean_difference=np.mean(v) if len(v) else np.nan,wins=int((v>1e-9).sum()),ties=int((abs(v)<=1e-9).sum()),losses=int((v< -1e-9).sum()),p_value=pv))
+   running=0
+   for j,r in enumerate(sorted(pp,key=lambda r:r['p_value'])):
+    running=max(running,min(1.,(len(pp)-j)*r['p_value']));r['holm_p']=running;pairs.append(r)
  write_rows(out/'host_bootstrap.csv',rows);write_rows(out/'paired_wilcoxon.csv',pairs)
 
 def main():

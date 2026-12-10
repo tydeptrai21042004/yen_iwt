@@ -82,7 +82,13 @@ def export_publication(out, plots=True):
     pub=out/'publication';pub.mkdir(exist_ok=True)
     source=out/'E01_main'/'all_results.csv'
     if source.exists():
-        tab=auth_tables(source,pub);pd.read_csv(source).to_csv(pub/'main_trials.csv.gz',index=False,compression='gzip')
+        tab=auth_tables(source,pub);main=pd.read_csv(source);main.to_csv(pub/'main_trials.csv.gz',index=False,compression='gzip')
+        hess=main[main.method=='proposed_hess']
+        if not hess.empty:
+            rows=[]
+            for (n,a),g in hess.groupby(['n','attack']):
+                rows.append(dict(n=n,attack=a,planned=len(g),errors=int((g.status!='ok').sum()),asr_overall=float((g.asr==1).mean()),nc_mean=g.nc.mean(),authorized_nc_mean=g.authorized_nc.mean(),jsr_85=float(((g.asr==1)&(g.authorized_nc>=.85)).mean()),psnr=g.psnr.mean(),ssim=g.ssim.mean()))
+            atomic_csv(pub/'hess_authentication_summary.csv',rows)
         for name in ('summary.csv','summary_by_attack.csv','summary_by_size.csv'):
             p=source.parent/name
             if p.exists():shutil.copy2(p,pub/('main_'+name))
